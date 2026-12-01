@@ -1,0 +1,13 @@
+[package]
+name = "litefilesync-core"
+description = "Core filesystem comparison and synchronization logic for litefilesync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "litefilesync_core"
+path = "src/lib.rs"
+
+[dependencies]
+thiserror.workspace = true

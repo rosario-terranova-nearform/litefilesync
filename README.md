@@ -1,0 +1,526 @@
+# litefilesync
+
+`litefilesync` is a planned open source Rust tool for comparing and synchronizing two local directory trees. It provides both a scriptable CLI and a terminal user interface built with `ratatui` and `crossterm`.
+
+Its workflow is inspired by the compare, review and synchronize workflow popularized by FreeFileSync, but `litefilesync` is an independent, clean-room implementation. FreeFileSync source code is neither used nor consulted.
+
+## Project status
+
+The project is in early implementation. The Cargo workspace and package skeletons exist, but scanning, comparison, synchronization, CLI commands and the TUI are not implemented yet. This README describes the intended behavior of version 1, not functionality that is already available.
+
+Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
+
+## Goals
+
+Version 1 is designed to provide:
+
+- Recursive comparison of two local directory trees.
+- Mirror and update synchronization modes.
+- Fast comparison by size and modification time.
+- Optional content comparison with BLAKE3.
+- A reviewable and editable action plan.
+- Atomic temporary-file copies and protection of replaced or deleted data.
+- A responsive, virtualized two-panel TUI.
+- Script and cron-friendly CLI behavior with meaningful exit codes.
+- Explicit gitignore-style filters.
+- Versioned TOML profiles.
+- Integration tests and CI on Linux, macOS and Windows.
+
+## Non-goals for version 1
+
+The following features are intentionally excluded:
+
+- Remote storage or network protocols.
+- Stateful bidirectional synchronization.
+- Rename detection.
+- Automatic conflict resolution.
+- Ownership, ACL, extended attribute and alternate data stream preservation.
+- Hard-link relationship or sparse-file layout preservation.
+- Global transaction rollback.
+- Automatic crash recovery.
+- Automatic pruning of versioned backups.
+
+The core types leave room for future synchronization modes and additional operations, but these features must not be implemented as part of version 1.
+
+## Architecture
+
+The Cargo workspace contains two packages. The planned module layout is:
+
+```text
+litefilesync/
+├── Cargo.toml
+├── README.md
+├── AGENTS.md
+├── LICENSE-MIT
+├── LICENSE-APACHE
+├── docs/
+│   └── tasks/
+└── crates/
+    ├── litefilesync-core/
+    │   └── src/
+    │       ├── lib.rs
+    │       ├── entry.rs
+    │       ├── error.rs
+    │       ├── scan.rs
+    │       ├── compare.rs
+    │       ├── plan.rs
+    │       ├── execute.rs
+    │       └── filter.rs
+    └── litefilesync/
+        └── src/
+            ├── main.rs
+            ├── cli.rs
+            ├── output.rs
+            ├── config.rs
+            └── tui/
+```
+
+### `litefilesync-core`
+
+The library contains all filesystem and synchronization logic. It has no dependency on the CLI or TUI.
+
+- `entry`: relative paths, entry kinds and observed filesystem snapshots.
+- `scan`: root validation, recursive traversal, progress and scan issues.
+- `compare`: path matching, metadata comparison, hashing and differences.
+- `plan`: synchronization modes, proposed actions, user overrides and summaries.
+- `execute`: approved execution, progress, cancellation, protection backends and per-file results.
+- `filter`: ordered, explicit gitignore-style rules.
+
+The core uses `thiserror` for structured errors.
+
+### `litefilesync`
+
+The binary package contains:
+
+- `clap` argument parsing and command dispatch.
+- Human-readable comparison and plan output.
+- Exit-code handling.
+- TOML profile loading and saving.
+- The `ratatui` and `crossterm` terminal interface.
+- Worker management for nonblocking scans and execution.
+
+The binary uses `anyhow` for top-level error context.
+
+## Workflow
+
+The intended workflow is deliberately explicit:
+
+1. **Scan** both roots without following internal symlinks.
+2. **Compare** the observed snapshots.
+3. **Plan** the actions required by the selected mode.
+4. **Review** the differences, proposed actions, totals and warnings.
+5. **Edit** individual actions when needed.
+6. **Confirm** the complete plan, or preauthorize it explicitly with `--yes`.
+7. **Execute** sequentially with progress, cancellation and per-file error collection.
+
+Scanning, comparison and planning do not modify either synchronized tree.
+
+## Core model
+
+The main types are:
+
+- `RelativePath`: a validated path relative to one root, without assuming UTF-8.
+- `Entry`: path, kind, size, mtime, optional symlink target, optional content hash and portable permissions.
+- `Diff`: `LeftOnly`, `RightOnly`, `NewerLeft`, `NewerRight`, `Equal` or `Conflict`.
+- `Action`: `CopyToRight`, `CopyToLeft`, `DeleteLeft`, `DeleteRight` or `Skip`.
+- `Plan`: the comparison, actions, mode, safety policy and cached summary.
+- `ApprovedPlan`: an immutable execution boundary created only through explicit approval.
+- `ExecuteReport`: completed, skipped, cancelled and failed actions with per-file errors.
+
+The executor accepts only an `ApprovedPlan`. This does not prove that a person read the plan, but it makes accidental execution without an approval step harder to introduce in code.
+
+## Comparison semantics
+
+### Metadata comparison
+
+The default comparison uses file kind, size and mtime. The default mtime tolerance is 2 seconds and is configurable.
+
+| Condition | Result |
+|---|---|
+| Entry exists only on the left | `LeftOnly` |
+| Entry exists only on the right | `RightOnly` |
+| Same file size and mtimes within tolerance | `Equal` |
+| Mtimes differ beyond tolerance | `NewerLeft` or `NewerRight` |
+| Sizes differ but mtimes are within tolerance | `Conflict` |
+| Entry kinds differ | `Conflict` |
+
+A newer timestamp determines direction regardless of file size.
+
+### Hash comparison
+
+With `--hash`, every regular file present on both sides is hashed with BLAKE3, including pairs whose metadata already match. Hashing is streamed rather than loading whole files into memory.
+
+| Condition | Result |
+|---|---|
+| Hashes match | `Equal`, even if mtimes differ |
+| Hashes differ and one mtime is newer beyond tolerance | `NewerLeft` or `NewerRight` |
+| Hashes differ and mtimes are within tolerance | `Conflict` |
+
+Hash read failures are structural comparison issues and prevent synchronization.
+
+### Directories and symlinks
+
+- Directories are compared by existence and kind.
+- Empty directories are synchronized.
+- Directory mtime and permissions are not synchronized.
+- Symlinks are compared by kind and link target, not by the referent contents.
+- Copying a symlink recreates the link.
+- Deleting a symlink affects only the link.
+- Dangling symlinks are supported where the platform permits them.
+- Internal symlinks are never followed in version 1.
+- FIFOs, sockets, devices and other special files are reported and never copied or deleted.
+
+### Case sensitivity
+
+The path policy can be `auto`, `sensitive` or `insensitive`.
+
+- `sensitive` treats case-distinct paths as different entries.
+- `insensitive` associates paths case-insensitively and detects collisions.
+- `auto` uses read-only filesystem information where reliable.
+- `auto` never creates probe files.
+- If case sensitivity is unknown, case-only pairs become conflicts instead of triggering a destructive guess.
+- If either side is known to be case-insensitive, matching is case-insensitive.
+- Case-only spelling differences are not treated as renames.
+- Unicode normalization is not applied implicitly.
+
+The left and right entries retain their own path spellings. A copy toward an existing case-insensitive match uses the actual destination spelling.
+
+## Synchronization modes
+
+The automatic plan follows this matrix:
+
+| Difference | Mirror | Update |
+|---|---|---|
+| `LeftOnly` | `CopyToRight` | `CopyToRight` |
+| `RightOnly` | `DeleteRight` | `Skip` |
+| `NewerLeft` | `CopyToRight` | `CopyToRight` |
+| `NewerRight` | `CopyToRight` | `Skip` |
+| `Conflict` | `Skip` | `Skip` |
+| `Equal` | `Skip` | `Skip` |
+
+Mirror is strict. It can overwrite a newer destination file, but the old destination is protected by the selected deletion policy and the operation still requires plan approval.
+
+Update copies only left-side new or newer entries. Right-only and newer-right entries are intentional skips and do not make an update synchronization incomplete.
+
+## Manual action overrides
+
+The TUI permits explicit per-row overrides:
+
+| Row type | Available actions |
+|---|---|
+| Both sides present, including `Equal` and ordinary `Conflict` | `CopyToRight`, `CopyToLeft`, `Skip` |
+| `LeftOnly` | `CopyToRight`, `DeleteLeft`, `Skip` |
+| `RightOnly` | `CopyToLeft`, `DeleteRight`, `Skip` |
+
+Additional rules:
+
+- `DeleteBoth` is not supported.
+- Ordinary conflicts start as `Skip`, but can be forced in either copy direction.
+- Case collisions and other multi-entry structural conflicts cannot be forced.
+- Every override is visibly marked and included in confirmation totals.
+- Files, symlinks and empty directories have editable actions.
+- Nonempty-directory actions are derived from their descendants.
+- Required parent directories are created implicitly by the executor.
+
+Manual opposite-direction copies allow ad hoc bidirectional behavior without introducing a state database or a full bidirectional synchronization algorithm.
+
+## Data safety
+
+### Approval and dry runs
+
+- No synchronized-tree modification occurs before plan approval.
+- Interactive confirmation defaults to no.
+- `--dry-run` prints the plan without constructing an approved plan or calling the executor.
+- `--dry-run` creates no temporary files or backup directories.
+- Noninteractive execution requires `--yes`.
+- `--yes` is an explicit preauthorization for automation. The plan is still printed first.
+- A noninteractive invocation without `--yes` exits before modifying the trees.
+
+### Copy and replacement
+
+Copies use this sequence:
+
+1. Revalidate source and destination snapshots.
+2. Create a unique temporary file with `create_new` in the destination directory.
+3. Stream the source into the temporary file.
+4. Verify byte counts and source stability.
+5. Preserve file mtime and portable permissions.
+6. Flush the temporary file with `sync_all`.
+7. Protect any existing destination according to the selected policy.
+8. Rename the temporary file into place.
+
+Directory synchronization is performed where supported and otherwise documented as best effort.
+
+The final rename is atomic. The complete backup-and-replacement sequence is not a single cross-platform atomic transaction. If replacement fails after protecting the old destination, restoration is attempted and restoration failure is reported as severe.
+
+### Concurrent changes
+
+Before a destructive action, source and destination are compared with their snapshots in the plan.
+
+- A changed source is skipped.
+- A changed destination is skipped.
+- A destination expected to be absent but now present is skipped.
+- A deletion target is revalidated immediately before deletion.
+- A directory must still be empty before it is deleted.
+- With hashing enabled, the hash calculated during copying is compared with the scan hash.
+
+Without hashing, changes that preserve both size and mtime can escape detection. Protection against external writers is best-effort, not an absolute race-free guarantee.
+
+### Versioning, trash and permanent deletion
+
+Versioning is the default protection mechanism because it is deterministic and works in headless environments. The default layout is:
+
+```text
+<parent-of-target-root>/
+  <target-root-name>.litefilesync-backup/
+    <UTC-timestamp>-<pid>/
+      <original-relative-path>
+```
+
+Each root has its own versioning location, optionally overridden by configuration. Backup directories must be outside and non-overlapping with both synchronized roots.
+
+Both deleted data and replaced destination data are protected. Versioned data is never pruned automatically.
+
+The system trash is available as an alternative through the `trash` crate. If trash or versioning fails, the operation is skipped or rolled back where possible. There is no automatic fallback to permanent deletion.
+
+Permanent deletion requires a separate per-run opt-in and an explicit confirmation. It cannot be saved in a profile.
+
+### Execution order and failures
+
+Execution is sequential:
+
+1. Validate the complete plan.
+2. Create required directories.
+3. Copy and replace files and symlinks.
+4. Delete files and symlinks.
+5. Delete directories from deepest to shallowest.
+
+All copies precede explicit deletions. Independent errors do not stop unrelated actions. Descendants are skipped when required parent creation fails.
+
+Cancellation stops new actions and finishes or cleans up the active action without interrupting a rename. There is no global rollback.
+
+After a crash, preexisting temporary files are never removed automatically at startup. They appear as ordinary entries in the next scan, so any deletion still requires review and approval.
+
+## Metadata scope
+
+When a file is copied or replaced, version 1 preserves:
+
+- File contents.
+- File mtime.
+- Portable permission information, including Unix executable bits and read-only state where supported.
+
+Differences only in metadata on otherwise equal files do not trigger automatic actions.
+
+Version 1 does not preserve ownership, ACLs, extended attributes, alternate data streams, hard-link relationships, sparse-file layout or directory metadata.
+
+## Planned CLI
+
+```sh
+# Open the TUI, using update mode by default
+litefilesync <left> <right>
+
+# Open the TUI in mirror mode
+litefilesync <left> <right> --mode mirror
+
+# Print differences and exit
+litefilesync compare <left> <right>
+
+# Compare content with BLAKE3
+litefilesync compare <left> <right> --hash
+
+# Preview a mirror plan
+litefilesync sync <left> <right> --mode mirror --dry-run
+
+# Run update synchronization with interactive confirmation
+litefilesync sync <left> <right> --mode update
+
+# Preauthorize a plan for scripts or cron
+litefilesync sync <left> <right> --mode mirror --yes
+
+# Load roots and options from a profile
+litefilesync --profile work
+litefilesync compare --profile work
+litefilesync sync --profile work --yes
+
+# Save or replace a profile explicitly
+litefilesync profile save ...
+litefilesync profile save ... --force
+```
+
+For positional roots, `sync --mode` is required. A profile supplies the mode when roots are loaded from that profile. Combining `--profile` with positional roots is rejected.
+
+Other planned options cover hash comparison, mtime tolerance, case sensitivity, deletion policy, per-root versioning paths and filters. The authoritative syntax will be the implemented `clap` help output.
+
+### CLI output
+
+- `compare` prints every non-equal difference and every structural issue in stable relative-path order.
+- `sync` prints every non-skip action, unresolved conflicts and a summary before confirmation.
+- Intentional mode-based skips are counted but not printed individually by default.
+- JSON output is not included in version 1.
+
+## Planned TUI
+
+The main screen has left and right panels with a central action column. Rows represent the sorted union of relative paths. Rendering is virtualized.
+
+| Key | Action |
+|---|---|
+| `Up`, `Down`, `j`, `k` | Move selection |
+| `PageUp`, `PageDown` | Move by one viewport |
+| `Home`, `End` | Move to the first or last row |
+| `h` | Select `CopyToLeft` when legal |
+| `l` | Select `CopyToRight` when legal |
+| `d` | Select the legal orphan deletion action |
+| `Space` | Select `Skip` |
+| `r` | Restore the proposed action |
+| `c` | Scan and compare again |
+| `m` | Toggle mirror and update modes |
+| `s` | Open synchronization confirmation |
+| `a` | Toggle non-equal and all-row views |
+| `/` | Filter displayed paths, case-insensitively |
+| `Esc` | Clear the display filter or close a dialog |
+| `?` | Show help |
+| `e` | Show execution errors |
+| `q` | Quit or request controlled cancellation |
+
+The default view hides `Equal` rows. The `/` filter changes only what is displayed and never changes the plan.
+
+Changing modes or recomparing asks before discarding overrides. Editing is disabled during execution.
+
+The confirmation dialog shows roots, mode, deletion policy, copy and deletion totals, replacements, conflicts, skips, overrides and versioning paths. Permanent mode requires typing `DELETE` and cannot be enabled from the dialog itself.
+
+Scan and execution workers report coalesced progress. After execution, results remain available for inspection until the user explicitly requests a fresh comparison.
+
+## Filters
+
+Persistent filters use one ordered gitignore-style rule list:
+
+```text
+target/
+*.tmp
+!keep.tmp
+```
+
+- `pattern` excludes matching entries.
+- `!pattern` re-includes matching entries.
+- Rules apply identically to both roots.
+- Patterns are root-relative and use `/` as the logical separator.
+- Excluded entries produce no copies or deletions.
+- Errors inside completely excluded subtrees do not block synchronization.
+- Negated descendants remain discoverable where required by the rules.
+- `.gitignore`, global Git excludes and hidden-file rules are never read implicitly.
+
+The CLI supports repeated `--filter <PATTERN>` options and `--filter-file <PATH>`.
+
+Changing persistent filters requires a fresh scan. This is separate from the TUI `/` display filter.
+
+## Profiles
+
+Profiles live in a platform-appropriate `profiles.toml` file and use a versioned schema:
+
+```toml
+schema_version = 1
+
+[profiles.work]
+left = "/absolute/path/left"
+right = "/absolute/path/right"
+mode = "update"
+hash = false
+mtime_tolerance_ms = 2000
+case_sensitivity = "auto"
+delete_policy = "versioning"
+filters = [
+  "target/",
+  "*.tmp",
+  "!keep.tmp",
+]
+```
+
+Profile rules:
+
+- Roots and configured versioning paths must be absolute.
+- Profile paths must be UTF-8. Direct CLI paths still support non-UTF-8 values.
+- Filters are stored inline, making profiles self-contained.
+- Unknown fields and unsupported schema versions are errors.
+- Non-root options use `CLI > profile > default` precedence.
+- Positional roots cannot be combined with `--profile`.
+- Existing profiles are overwritten only with `--force`.
+- `--yes` and permanent deletion cannot be persisted.
+- Saving a profile never executes synchronization.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | `compare`: no differences. `sync`: required actions completed without conflicts or errors. Dry run: no proposed changes or conflicts |
+| `1` | `compare`: differences found. Dry run: proposed changes or conflicts |
+| `2` | CLI usage error reported by `clap` |
+| `3` | Scan, hash, comparison or validation failure before modifications |
+| `4` | Partial execution, failed action, changed file or unresolved conflict |
+| `5` | Confirmation declined or interactive confirmation unavailable |
+| `130` | Interrupted with Ctrl-C |
+
+Intentional update-mode skips do not cause exit code `4`. An unresolved conflict does.
+
+## Performance and scale
+
+Version 1 is designed around these constraints:
+
+- Scan and comparison results are held in memory without a state database.
+- The design target is 500,000 entries per side without blocking the UI.
+- Rendering and hit-testing depend on viewport size, not total row count.
+- Summaries are cached and updated incrementally after edits.
+- File copying and hashing use fixed-buffer streaming.
+- Scanning/comparison and execution use separate workers.
+- Execution is sequential to preserve deterministic safety ordering.
+- Progress messages are coalesced to approximately 10 to 20 updates per second.
+- Large-tree virtualization tests use synthetic rows rather than fragile CI timing thresholds.
+
+These are architectural guarantees, not hardware-independent throughput promises.
+
+## Development
+
+### Task workflow
+
+The implementation plan is split into 40 individual task files:
+
+- [`docs/tasks/README.md`](docs/tasks/README.md) contains the flat index and global invariants.
+- [`LFS-001`](docs/tasks/LFS-001.md) initializes the workspace.
+- Every other task declares its dependency and acceptance criteria in its own file.
+- A task is marked complete only after its deliverable, tests and acceptance criteria are satisfied.
+
+### Verification
+
+After `LFS-001` creates the Cargo workspace, use:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+GitHub Actions runs the same checks on Linux, macOS and Windows with stable Rust.
+
+Integration tests use temporary directory trees and cover:
+
+- Mirror and update behavior.
+- Dry runs and declined confirmation.
+- Empty files, empty directories, Unicode and non-UTF-8 paths where supported.
+- Symlinks and special files where supported.
+- Permission errors under suitable test users.
+- Case-sensitive and case-insensitive path policies.
+- Source and destination changes during execution.
+- Deterministic modification-during-copy hooks.
+- Backup, replacement and restoration failures.
+- Cancellation and independent per-file errors.
+- Virtualization with at least 500,000 synthetic rows.
+
+Tests that require privileges or desktop services are conditional. Destructive tests use versioning rather than requiring a real system trash.
+
+## License
+
+`litefilesync` is distributed under either of:
+
+- MIT License
+- Apache License, Version 2.0
+
+at your option, expressed in Cargo metadata as `MIT OR Apache-2.0`.

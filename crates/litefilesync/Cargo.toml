@@ -1,0 +1,13 @@
+[package]
+name = "litefilesync"
+description = "Compare and synchronize local directory trees from a CLI or terminal UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "litefilesync"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
