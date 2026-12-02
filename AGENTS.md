@@ -8,9 +8,9 @@ This file contains only agent workflow and engineering guidance. Avoid duplicati
 
 ## Project status
 
-`LFS-001` has created the Cargo workspace, initial package skeletons and license files. Scanning, comparison, synchronization, CLI commands, the TUI and the CI workflow remain unimplemented.
+`LFS-001` has created the Cargo workspace, initial package skeletons and license files. `LFS-002` has added the shared entry model, and `LFS-003` has added non-destructive recursive scanning. Comparison, synchronization, CLI commands, the TUI and the CI workflow remain unimplemented.
 
-Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-002` is the next implementation task.
+Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-004` is the next implementation task.
 
 ## Project constraints
 

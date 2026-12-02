@@ -6,7 +6,7 @@ Its workflow is inspired by the compare, review and synchronize workflow popular
 
 ## Project status
 
-The project is in early implementation. The Cargo workspace and package skeletons exist, but scanning, comparison, synchronization, CLI commands and the TUI are not implemented yet. This README describes the intended behavior of version 1, not functionality that is already available.
+The project is in early implementation. The Cargo workspace, core data model and non-destructive recursive scanning exist, but comparison, synchronization, CLI commands and the TUI are not implemented yet. This README describes the intended behavior of version 1, including functionality that is not yet available.
 
 Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
 

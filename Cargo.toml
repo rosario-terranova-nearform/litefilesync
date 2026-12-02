@@ -12,4 +12,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 anyhow = "1.0"
+blake3 = "1.8"
+tempfile = "3.23"
 thiserror = "2.0"
+walkdir = "2.5"
