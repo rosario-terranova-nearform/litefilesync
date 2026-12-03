@@ -8,9 +8,9 @@ This file contains only agent workflow and engineering guidance. Avoid duplicati
 
 ## Project status
 
-`LFS-001` has created the Cargo workspace, initial package skeletons and license files. `LFS-002` has added the shared entry model, `LFS-003` has added non-destructive recursive scanning, and `LFS-004` has added deterministic size-and-mtime comparison. Optional hash comparison, case-sensitivity policies, synchronization, CLI commands, the TUI and the CI workflow remain unimplemented.
+`LFS-001` has created the Cargo workspace, initial package skeletons and license files. `LFS-002` has added the shared entry model, `LFS-003` has added non-destructive recursive scanning, `LFS-004` has added deterministic size-and-mtime comparison, and `LFS-005` has added optional streamed BLAKE3 comparison. Case-sensitivity policies, synchronization, CLI commands, the TUI and the CI workflow remain unimplemented.
 
-Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-005` is the next implementation task.
+Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-006` is the next implementation task.
 
 ## Project constraints
 

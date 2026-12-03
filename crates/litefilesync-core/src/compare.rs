@@ -1,22 +1,27 @@
 use std::cmp::Ordering;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::iter::Peekable;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::vec::IntoIter;
 
-use crate::{Entry, EntryKind, RelativePath, Scan, ScanIssue};
+use crate::{Entry, EntryKind, IssueSeverity, RelativePath, Scan, ScanIssue, ScanIssueKind};
 
-/// Options that control metadata comparison.
+/// Options that control file comparison.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompareOptions {
     /// The inclusive modification-time difference tolerated for equal files.
     pub mtime_tolerance: Duration,
+    /// Whether paired regular files are compared by streamed BLAKE3 content hashes.
+    pub hash: bool,
 }
 
 impl Default for CompareOptions {
     fn default() -> Self {
         Self {
             mtime_tolerance: Duration::from_secs(2),
+            hash: false,
         }
     }
 }
@@ -28,7 +33,7 @@ pub enum ConflictReason {
     TypeMismatch,
     /// Metadata required for a safe comparison was not available.
     AmbiguousMetadata,
-    /// File sizes differ while their modification times are within tolerance.
+    /// File content differs while modification times are within tolerance.
     ContentWithinTolerance,
     /// Symlinks point to different targets.
     SymlinkTargetMismatch,
@@ -115,14 +120,14 @@ impl Diff {
     }
 }
 
-/// Identifies the scan that produced a comparison issue.
+/// Identifies the side that produced a comparison issue.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ScanSide {
     Left,
     Right,
 }
 
-/// A scan issue retained with its originating side.
+/// A scan or hash issue retained with its originating side.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ComparisonIssue {
     pub side: ScanSide,
@@ -149,12 +154,12 @@ pub struct Comparison {
     pub options: CompareOptions,
     /// Every row in the path union, ordered by relative path.
     pub differences: Vec<Diff>,
-    /// All warnings and errors from both scans, including their originating side.
+    /// All scan and hash issues, including their originating side.
     pub issues: Vec<ComparisonIssue>,
 }
 
 impl Comparison {
-    /// Returns whether either scan had an issue that must block planning.
+    /// Returns whether scanning or hashing produced an issue that must block planning.
     pub fn has_structural_issues(&self) -> bool {
         self.issues.iter().any(ComparisonIssue::is_structural)
     }
@@ -167,19 +172,15 @@ pub fn compare(left: &Scan, right: &Scan) -> Comparison {
 
 /// Produces a deterministically ordered union of two scans without filesystem writes.
 ///
-/// Scan issues do not prevent comparison output from being produced. They are
-/// retained in the result so callers can block subsequent planning when needed.
+/// Scan and hash issues do not prevent comparison output from being produced.
+/// They are retained in the result so callers can block subsequent planning when
+/// needed. With hashing enabled, every paired regular file is read through a
+/// fixed-size buffer and its resulting hash is stored in the entry snapshot.
 pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions) -> Comparison {
     let mut left_entries = left.entries.clone();
     let mut right_entries = right.entries.clone();
     left_entries.sort_by(|left, right| left.path.cmp(&right.path));
     right_entries.sort_by(|left, right| left.path.cmp(&right.path));
-
-    let differences = compare_entries(
-        left_entries.into_iter().peekable(),
-        right_entries.into_iter().peekable(),
-        options,
-    );
 
     let mut issues = left
         .issues
@@ -194,6 +195,16 @@ pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions)
             issue,
         }))
         .collect::<Vec<_>>();
+
+    let differences = compare_entries(
+        left_entries.into_iter().peekable(),
+        right_entries.into_iter().peekable(),
+        &left.root,
+        &right.root,
+        options,
+        &mut issues,
+    );
+
     issues.sort_by(|left, right| {
         left.issue
             .path
@@ -213,7 +224,10 @@ pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions)
 fn compare_entries(
     mut left: Peekable<IntoIter<Entry>>,
     mut right: Peekable<IntoIter<Entry>>,
+    left_root: &Path,
+    right_root: &Path,
     options: &CompareOptions,
+    issues: &mut Vec<ComparisonIssue>,
 ) -> Vec<Diff> {
     let capacity = left.size_hint().0.max(right.size_hint().0);
     let mut differences = Vec::with_capacity(capacity);
@@ -236,14 +250,64 @@ fn compare_entries(
                 differences.push(Diff::RightOnly { right });
             }
             Ordering::Equal => {
-                let left = left.next().expect("peeked left entry must exist");
-                let right = right.next().expect("peeked right entry must exist");
+                let mut left = left.next().expect("peeked left entry must exist");
+                let mut right = right.next().expect("peeked right entry must exist");
+
+                if options.hash && left.kind == EntryKind::File && right.kind == EntryKind::File {
+                    hash_entry(left_root, &mut left, ScanSide::Left, issues);
+                    hash_entry(right_root, &mut right, ScanSide::Right, issues);
+                }
+
                 differences.push(compare_pair(left, right, options));
             }
         }
     }
 
     differences
+}
+
+fn hash_entry(root: &Path, entry: &mut Entry, side: ScanSide, issues: &mut Vec<ComparisonIssue>) {
+    let path = root.join(entry.path.as_path());
+
+    match hash_file(&path) {
+        Ok(hash) => entry.content_hash = Some(hash),
+        Err(error) => {
+            entry.content_hash = None;
+            issues.push(ComparisonIssue {
+                side,
+                issue: ScanIssue::new(
+                    entry.path.clone(),
+                    IssueSeverity::Error,
+                    ScanIssueKind::Read,
+                    format!("BLAKE3 hashing failed: {error}"),
+                ),
+            });
+        }
+    }
+}
+
+fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "entry is no longer a regular file",
+        ));
+    }
+
+    let mut file = File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 64 * 1024];
+
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hasher.finalize()),
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn compare_pair(left: Entry, right: Entry, options: &CompareOptions) -> Diff {
@@ -269,6 +333,16 @@ fn compare_symlinks(left: Entry, right: Entry) -> Diff {
 }
 
 fn compare_files(left: Entry, right: Entry, options: &CompareOptions) -> Diff {
+    if options.hash {
+        match (left.content_hash, right.content_hash) {
+            (Some(left_hash), Some(right_hash)) if left_hash == right_hash => {
+                return Diff::Equal { left, right };
+            }
+            (Some(_), Some(_)) => {}
+            _ => return conflict(left, right, ConflictReason::AmbiguousMetadata),
+        }
+    }
+
     let (Some(left_mtime), Some(right_mtime)) = (left.mtime, right.mtime) else {
         return conflict(left, right, ConflictReason::AmbiguousMetadata);
     };
@@ -276,7 +350,9 @@ fn compare_files(left: Entry, right: Entry, options: &CompareOptions) -> Diff {
     match compare_mtimes(left_mtime, right_mtime, options.mtime_tolerance) {
         MtimeComparison::LeftNewer => Diff::NewerLeft { left, right },
         MtimeComparison::RightNewer => Diff::NewerRight { left, right },
-        MtimeComparison::WithinTolerance if left.size == right.size => Diff::Equal { left, right },
+        MtimeComparison::WithinTolerance if !options.hash && left.size == right.size => {
+            Diff::Equal { left, right }
+        }
         MtimeComparison::WithinTolerance => {
             conflict(left, right, ConflictReason::ContentWithinTolerance)
         }

@@ -135,7 +135,7 @@ pub struct Entry {
 pub enum IssueSeverity {
     /// The entry cannot be synchronized, but other entries remain usable.
     Warning,
-    /// The scan is structurally incomplete and must block planning.
+    /// The scan or comparison is structurally incomplete and must block planning.
     Error,
 }
 
@@ -147,7 +147,7 @@ pub enum ScanIssueKind {
     Read,
 }
 
-/// A nonfatal issue associated with one path below a successfully opened root.
+/// A nonfatal scan or hash issue associated with one path below a successfully opened root.
 ///
 /// Fatal root validation and root access failures are returned separately as
 /// [`crate::Error`], rather than being stored in this collection.
@@ -184,7 +184,7 @@ impl ScanIssue {
         )
     }
 
-    /// Returns whether this issue makes the scan structurally incomplete.
+    /// Returns whether this issue makes scanning or comparison structurally incomplete.
     pub fn is_structural(&self) -> bool {
         self.severity == IssueSeverity::Error
     }

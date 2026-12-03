@@ -142,6 +142,7 @@ fn default_tolerance_is_two_seconds_and_the_boundary_is_inclusive() {
     );
     let options = CompareOptions {
         mtime_tolerance: Duration::from_secs(3),
+        hash: false,
     };
     let comparison = compare_with_options(&left, &right, &options);
 
