@@ -1,9 +1,14 @@
 //! Core filesystem comparison and synchronization logic for litefilesync.
 
+pub mod compare;
 pub mod entry;
 pub mod error;
 pub mod scan;
 
+pub use compare::{
+    compare, compare_with_options, CompareOptions, Comparison, ComparisonIssue, ConflictReason,
+    Diff, ScanSide,
+};
 pub use entry::{
     Entry, EntryKind, IssueSeverity, PortablePermissions, RelativePath, RelativePathError, Scan,
     ScanIssue, ScanIssueKind,

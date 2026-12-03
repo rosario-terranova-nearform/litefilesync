@@ -17,7 +17,7 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-001](LFS-001.md) | Initialize the Cargo workspace | Complete |
 | [LFS-002](LFS-002.md) | Define entry, path and scan issue types | Complete |
 | [LFS-003](LFS-003.md) | Implement root validation and recursive scanning | Complete |
-| [LFS-004](LFS-004.md) | Implement size and mtime comparison | Not started |
+| [LFS-004](LFS-004.md) | Implement size and mtime comparison | Complete |
 | [LFS-005](LFS-005.md) | Add optional BLAKE3 comparison | Not started |
 | [LFS-006](LFS-006.md) | Implement case sensitivity policies | Not started |
 | [LFS-007](LFS-007.md) | Add the `compare` CLI command | Not started |
