@@ -13,6 +13,11 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 anyhow = "1.0"
 blake3 = "1.8"
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = "3.4"
+filetime = "0.2"
+libc = "0.2"
 tempfile = "3.23"
 thiserror = "2.0"
 walkdir = "2.5"
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }

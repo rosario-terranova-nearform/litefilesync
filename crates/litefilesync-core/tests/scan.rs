@@ -3,9 +3,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use litefilesync_core::{
-    scan, scan_with_options, validate_root, validate_roots, Entry, EntryKind, Error, IssueSeverity,
-    RelativePath, Scan, ScanCancellation, ScanIssueKind, ScanOptions, ScanProgress,
+    scan, scan_with_options, validate_root, validate_roots, Entry, EntryKind, Error, RelativePath,
+    Scan, ScanCancellation, ScanOptions, ScanProgress,
 };
+#[cfg(unix)]
+use litefilesync_core::{IssueSeverity, ScanIssueKind};
 use tempfile::TempDir;
 
 fn temporary_root() -> (TempDir, PathBuf) {
@@ -183,7 +185,8 @@ fn make_symlink(target: &Path, link: &Path, directory: bool) -> io::Result<()> {
 
 #[cfg(any(unix, windows))]
 fn symlink_privilege_error(error: &io::Error) -> bool {
-    cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied
+    cfg!(windows)
+        && (error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1314))
 }
 
 #[cfg(any(unix, windows))]
@@ -335,7 +338,8 @@ fn preserves_non_utf8_entry_names() {
     match fs::write(root.join(&name), b"contents") {
         Ok(()) => {}
         Err(error)
-            if error.kind() == io::ErrorKind::InvalidInput || error.raw_os_error() == Some(92) =>
+            if error.kind() == io::ErrorKind::InvalidInput
+                || matches!(error.raw_os_error(), Some(84 | 92)) =>
         {
             eprintln!("skipping non-UTF-8 scan test: filesystem rejects invalid UTF-8 names");
             return;

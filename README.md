@@ -6,7 +6,7 @@ Its workflow is inspired by the compare, review and synchronize workflow popular
 
 ## Project status
 
-The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison and optional streamed BLAKE3 comparison exist, but case-sensitivity policies, synchronization, CLI commands and the TUI are not implemented yet. This README describes the intended behavior of version 1, including functionality that is not yet available.
+The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison, case-sensitivity policies, the `compare` CLI command and the plan data model exist. Automatic plan generation, synchronization, approval and the TUI are not implemented yet. This README describes the intended behavior of version 1, including functionality that is not yet available.
 
 Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
 
@@ -62,6 +62,7 @@ litefilesync/
     │       ├── entry.rs
     │       ├── error.rs
     │       ├── scan.rs
+    │       ├── case.rs
     │       ├── compare.rs
     │       ├── plan.rs
     │       ├── execute.rs
@@ -81,8 +82,9 @@ The library contains all filesystem and synchronization logic. It has no depende
 
 - `entry`: relative paths, entry kinds and observed filesystem snapshots.
 - `scan`: root validation, recursive traversal, progress and scan issues.
+- `case`: read-only case-sensitivity detection and lossless case-matching keys.
 - `compare`: path matching, metadata comparison, hashing and differences.
-- `plan`: synchronization modes, proposed actions, user overrides and summaries.
+- `plan`: plan types and summaries; automatic actions, overrides and approval are planned next.
 - `execute`: approved execution, progress, cancellation, protection backends and per-file results.
 - `filter`: ordered, explicit gitignore-style rules.
 
@@ -121,7 +123,7 @@ The main types are:
 
 - `RelativePath`: a validated path relative to one root, without assuming UTF-8.
 - `Entry`: path, kind, size, mtime, optional symlink target, optional content hash and portable permissions.
-- `Diff`: `LeftOnly`, `RightOnly`, `NewerLeft`, `NewerRight`, `Equal` or `Conflict`.
+- `Diff`: `LeftOnly`, `RightOnly`, `NewerLeft`, `NewerRight`, `Equal`, `Conflict` or a row-level `StructuralConflict` for unsafe case associations.
 - `Action`: `CopyToRight`, `CopyToLeft`, `DeleteLeft`, `DeleteRight` or `Skip`.
 - `Plan`: the comparison, actions, mode, safety policy and cached summary.
 - `ApprovedPlan`: an immutable execution boundary created only through explicit approval.
@@ -176,9 +178,10 @@ The path policy can be `auto`, `sensitive` or `insensitive`.
 
 - `sensitive` treats case-distinct paths as different entries.
 - `insensitive` associates paths case-insensitively and detects collisions.
-- `auto` uses read-only filesystem information where reliable.
+- `auto` uses read-only filesystem information where reliable, including macOS volume queries and Windows directory queries.
 - `auto` never creates probe files.
-- If case sensitivity is unknown, case-only pairs become conflicts instead of triggering a destructive guess.
+- Platforms without a reliable query, including Linux currently, use the conservative unknown behavior.
+- If case sensitivity is unknown, case-only pairs become structural conflicts instead of triggering a destructive guess.
 - If either side is known to be case-insensitive, matching is case-insensitive.
 - Case-only spelling differences are not treated as renames.
 - Unicode normalization is not applied implicitly.
@@ -313,7 +316,26 @@ Differences only in metadata on otherwise equal files do not trigger automatic a
 
 Version 1 does not preserve ownership, ACLs, extended attributes, alternate data streams, hard-link relationships, sparse-file layout or directory metadata.
 
+## Compare CLI
+
+The `compare` subcommand is implemented and performs no writes to either synchronized tree:
+
+```sh
+litefilesync compare <left> <right>
+litefilesync compare <left> <right> --hash
+litefilesync compare <left> <right> --mtime-tolerance-ms 2000
+litefilesync compare <left> <right> --case sensitive
+```
+
+`--mtime-tolerance` is an alias for `--mtime-tolerance-ms`, and `--case-sensitivity` is an alias for `--case`. The case policy can be `auto`, `sensitive` or `insensitive`. The default tolerance is 2,000 milliseconds and the default case policy is `auto`.
+
+Output contains every non-equal difference and every scan or comparison issue in stable relative-path order. Paired rows include both actual path spellings. Native non-UTF-8 values, control characters and literal escape prefixes are escaped so distinct names remain distinguishable. A summary reports differences, issues and structural issues. See [Exit codes](#exit-codes) for the complete contract: no differences returns `0`, differences return `1`, `clap` usage errors return `2`, fatal or structural scan/hash failures return `3` (even when differences exist), and Ctrl-C returns `130`.
+
+Special files are reported but never copied or deleted. Internal symlinks are not followed. When automatic case detection is unavailable, ambiguous case-only pairs are conflicts rather than potential copies or deletions. The command is independent of the unfinished synchronization and TUI modules.
+
 ## Planned CLI
+
+The following synchronization, profile and interactive workflows are still planned. Supplying two positional roots is recognized as the future TUI entry point, but currently reports that the TUI is unavailable.
 
 ```sh
 # Open the TUI, using update mode by default

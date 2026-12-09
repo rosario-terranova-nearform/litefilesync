@@ -19,11 +19,11 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-003](LFS-003.md) | Implement root validation and recursive scanning | Complete |
 | [LFS-004](LFS-004.md) | Implement size and mtime comparison | Complete |
 | [LFS-005](LFS-005.md) | Add optional BLAKE3 comparison | Complete |
-| [LFS-006](LFS-006.md) | Implement case sensitivity policies | Not started |
-| [LFS-007](LFS-007.md) | Add the `compare` CLI command | Not started |
-| [LFS-008](LFS-008.md) | Add scan and comparison integration tests | Not started |
-| [LFS-009](LFS-009.md) | Establish CI and verify scanning and comparison | Not started |
-| [LFS-010](LFS-010.md) | Define plan, action and safety types | Not started |
+| [LFS-006](LFS-006.md) | Implement case sensitivity policies | Complete |
+| [LFS-007](LFS-007.md) | Add the `compare` CLI command | Complete |
+| [LFS-008](LFS-008.md) | Add scan and comparison integration tests | Complete |
+| [LFS-009](LFS-009.md) | Establish CI and verify scanning and comparison | Complete |
+| [LFS-010](LFS-010.md) | Define plan, action and safety types | Complete |
 | [LFS-011](LFS-011.md) | Implement automatic plan generation | Not started |
 | [LFS-012](LFS-012.md) | Implement validated action editing and approval | Not started |
 | [LFS-013](LFS-013.md) | Implement data protection backends | Not started |

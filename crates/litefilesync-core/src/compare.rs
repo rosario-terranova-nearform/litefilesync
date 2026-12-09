@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::iter::Peekable;
@@ -6,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::vec::IntoIter;
 
-use crate::{Entry, EntryKind, IssueSeverity, RelativePath, Scan, ScanIssue, ScanIssueKind};
+use crate::case::{resolve_case_matching, CaseKey, CaseMatching};
+use crate::{
+    CaseSensitivity, Entry, EntryKind, IssueSeverity, RelativePath, Scan, ScanIssue, ScanIssueKind,
+};
 
 /// Options that control file comparison.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -15,6 +19,8 @@ pub struct CompareOptions {
     pub mtime_tolerance: Duration,
     /// Whether paired regular files are compared by streamed BLAKE3 content hashes.
     pub hash: bool,
+    /// How relative paths are associated across the two roots.
+    pub case_sensitivity: CaseSensitivity,
 }
 
 impl Default for CompareOptions {
@@ -22,6 +28,7 @@ impl Default for CompareOptions {
         Self {
             mtime_tolerance: Duration::from_secs(2),
             hash: false,
+            case_sensitivity: CaseSensitivity::Auto,
         }
     }
 }
@@ -37,6 +44,15 @@ pub enum ConflictReason {
     ContentWithinTolerance,
     /// Symlinks point to different targets.
     SymlinkTargetMismatch,
+}
+
+/// Why a group of entries cannot be associated safely by case.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StructuralConflictReason {
+    /// More than one entry on a side shares the same case-insensitive path key.
+    CaseCollision,
+    /// Automatic detection is unavailable for a case-only path association.
+    AmbiguousCase,
 }
 
 /// A compared entry from the union of the left and right scans.
@@ -68,10 +84,20 @@ pub enum Diff {
         right: Entry,
         reason: ConflictReason,
     },
+    /// Entries that cannot be paired safely under the selected case policy.
+    /// All original snapshots remain available, including multi-entry collisions.
+    StructuralConflict {
+        left: Vec<Entry>,
+        right: Vec<Entry>,
+        reason: StructuralConflictReason,
+    },
 }
 
 impl Diff {
     /// Returns the relative path identifying this row.
+    ///
+    /// For a structural conflict this is the first sorted left path, or the
+    /// first sorted right path when no left entries exist.
     pub fn path(&self) -> &RelativePath {
         match self {
             Self::LeftOnly { left } => &left.path,
@@ -80,34 +106,52 @@ impl Diff {
             | Self::NewerRight { left, .. }
             | Self::Equal { left, .. }
             | Self::Conflict { left, .. } => &left.path,
+            Self::StructuralConflict { left, right, .. } => {
+                let entry = left.first().unwrap_or_else(|| {
+                    right.first().expect("structural conflicts cannot be empty")
+                });
+                &entry.path
+            }
         }
     }
 
-    /// Returns the left snapshot, if the entry exists on the left.
-    pub fn left(&self) -> Option<&Entry> {
+    /// Returns every left snapshot retained by this row.
+    pub fn left_entries(&self) -> &[Entry] {
         match self {
             Self::LeftOnly { left }
             | Self::NewerLeft { left, .. }
             | Self::NewerRight { left, .. }
             | Self::Equal { left, .. }
-            | Self::Conflict { left, .. } => Some(left),
-            Self::RightOnly { .. } => None,
+            | Self::Conflict { left, .. } => std::slice::from_ref(left),
+            Self::RightOnly { .. } => &[],
+            Self::StructuralConflict { left, .. } => left,
         }
     }
 
-    /// Returns the right snapshot, if the entry exists on the right.
-    pub fn right(&self) -> Option<&Entry> {
+    /// Returns every right snapshot retained by this row.
+    pub fn right_entries(&self) -> &[Entry] {
         match self {
             Self::RightOnly { right }
             | Self::NewerLeft { right, .. }
             | Self::NewerRight { right, .. }
             | Self::Equal { right, .. }
-            | Self::Conflict { right, .. } => Some(right),
-            Self::LeftOnly { .. } => None,
+            | Self::Conflict { right, .. } => std::slice::from_ref(right),
+            Self::LeftOnly { .. } => &[],
+            Self::StructuralConflict { right, .. } => right,
         }
     }
 
-    /// Returns the reason when this difference is a conflict.
+    /// Returns the first left snapshot, if the entry exists on the left.
+    pub fn left(&self) -> Option<&Entry> {
+        self.left_entries().first()
+    }
+
+    /// Returns the first right snapshot, if the entry exists on the right.
+    pub fn right(&self) -> Option<&Entry> {
+        self.right_entries().first()
+    }
+
+    /// Returns the reason when this difference is an ordinary paired conflict.
     pub fn conflict_reason(&self) -> Option<ConflictReason> {
         match self {
             Self::Conflict { reason, .. } => Some(*reason),
@@ -115,8 +159,20 @@ impl Diff {
         }
     }
 
+    /// Returns the reason when this difference is a structural case conflict.
+    pub fn structural_conflict_reason(&self) -> Option<StructuralConflictReason> {
+        match self {
+            Self::StructuralConflict { reason, .. } => Some(*reason),
+            _ => None,
+        }
+    }
+
     pub fn is_equal(&self) -> bool {
         matches!(self, Self::Equal { .. })
+    }
+
+    pub fn is_structural_conflict(&self) -> bool {
+        matches!(self, Self::StructuralConflict { .. })
     }
 }
 
@@ -196,14 +252,26 @@ pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions)
         }))
         .collect::<Vec<_>>();
 
-    let differences = compare_entries(
-        left_entries.into_iter().peekable(),
-        right_entries.into_iter().peekable(),
-        &left.root,
-        &right.root,
-        options,
-        &mut issues,
-    );
+    let matching = resolve_case_matching(options.case_sensitivity, &left.root, &right.root);
+    let differences = match matching {
+        CaseMatching::Sensitive => compare_entries(
+            left_entries.into_iter().peekable(),
+            right_entries.into_iter().peekable(),
+            &left.root,
+            &right.root,
+            options,
+            &mut issues,
+        ),
+        CaseMatching::Insensitive | CaseMatching::Unknown => compare_case_entries(
+            left_entries,
+            right_entries,
+            &left.root,
+            &right.root,
+            options,
+            matching,
+            &mut issues,
+        ),
+    };
 
     issues.sort_by(|left, right| {
         left.issue
@@ -250,20 +318,105 @@ fn compare_entries(
                 differences.push(Diff::RightOnly { right });
             }
             Ordering::Equal => {
-                let mut left = left.next().expect("peeked left entry must exist");
-                let mut right = right.next().expect("peeked right entry must exist");
-
-                if options.hash && left.kind == EntryKind::File && right.kind == EntryKind::File {
-                    hash_entry(left_root, &mut left, ScanSide::Left, issues);
-                    hash_entry(right_root, &mut right, ScanSide::Right, issues);
-                }
-
-                differences.push(compare_pair(left, right, options));
+                let left = left.next().expect("peeked left entry must exist");
+                let right = right.next().expect("peeked right entry must exist");
+                differences.push(compare_paired(
+                    left, left_root, right, right_root, options, issues,
+                ));
             }
         }
     }
 
     differences
+}
+
+#[derive(Default)]
+struct CaseGroup {
+    left: Vec<Entry>,
+    right: Vec<Entry>,
+}
+
+fn compare_case_entries(
+    left: Vec<Entry>,
+    right: Vec<Entry>,
+    left_root: &Path,
+    right_root: &Path,
+    options: &CompareOptions,
+    matching: CaseMatching,
+    issues: &mut Vec<ComparisonIssue>,
+) -> Vec<Diff> {
+    let mut groups = BTreeMap::<CaseKey, CaseGroup>::new();
+    for entry in left {
+        groups
+            .entry(CaseKey::new(&entry.path))
+            .or_default()
+            .left
+            .push(entry);
+    }
+    for entry in right {
+        groups
+            .entry(CaseKey::new(&entry.path))
+            .or_default()
+            .right
+            .push(entry);
+    }
+
+    let mut differences = Vec::with_capacity(groups.len());
+    for (_, mut group) in groups {
+        group.left.sort_by(|left, right| left.path.cmp(&right.path));
+        group
+            .right
+            .sort_by(|left, right| left.path.cmp(&right.path));
+
+        let difference = match (group.left.len(), group.right.len()) {
+            (1, 0) => Diff::LeftOnly {
+                left: group.left.pop().expect("one left entry must exist"),
+            },
+            (0, 1) => Diff::RightOnly {
+                right: group.right.pop().expect("one right entry must exist"),
+            },
+            (1, 1)
+                if matching == CaseMatching::Unknown
+                    && group.left[0].path != group.right[0].path =>
+            {
+                Diff::StructuralConflict {
+                    left: group.left,
+                    right: group.right,
+                    reason: StructuralConflictReason::AmbiguousCase,
+                }
+            }
+            (1, 1) => {
+                let left = group.left.pop().expect("one left entry must exist");
+                let right = group.right.pop().expect("one right entry must exist");
+                compare_paired(left, left_root, right, right_root, options, issues)
+            }
+            _ => Diff::StructuralConflict {
+                left: group.left,
+                right: group.right,
+                reason: StructuralConflictReason::CaseCollision,
+            },
+        };
+        differences.push(difference);
+    }
+
+    differences.sort_by(|left, right| left.path().cmp(right.path()));
+    differences
+}
+
+fn compare_paired(
+    mut left: Entry,
+    left_root: &Path,
+    mut right: Entry,
+    right_root: &Path,
+    options: &CompareOptions,
+    issues: &mut Vec<ComparisonIssue>,
+) -> Diff {
+    if options.hash && left.kind == EntryKind::File && right.kind == EntryKind::File {
+        hash_entry(left_root, &mut left, ScanSide::Left, issues);
+        hash_entry(right_root, &mut right, ScanSide::Right, issues);
+    }
+
+    compare_pair(left, right, options)
 }
 
 fn hash_entry(root: &Path, entry: &mut Entry, side: ScanSide, issues: &mut Vec<ComparisonIssue>) {

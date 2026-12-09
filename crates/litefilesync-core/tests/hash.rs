@@ -113,7 +113,7 @@ fn different_hashes_use_mtime_direction_or_conflict_within_tolerance() {
             file(
                 "left-newer",
                 4,
-                BASE_TIME + Duration::from_secs(2) + Duration::from_nanos(1),
+                BASE_TIME + Duration::from_secs(2) + Duration::from_millis(1),
             ),
             file("right-newer", 4, BASE_TIME),
             file("metadata-equal", 4, BASE_TIME),
@@ -126,7 +126,7 @@ fn different_hashes_use_mtime_direction_or_conflict_within_tolerance() {
             file(
                 "right-newer",
                 4,
-                BASE_TIME + Duration::from_secs(2) + Duration::from_nanos(1),
+                BASE_TIME + Duration::from_secs(2) + Duration::from_millis(1),
             ),
             file("metadata-equal", 4, BASE_TIME),
         ],

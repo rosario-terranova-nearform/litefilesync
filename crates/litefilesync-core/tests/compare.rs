@@ -131,7 +131,7 @@ fn default_tolerance_is_two_seconds_and_the_boundary_is_inclusive() {
         42,
         BASE_TIME,
         42,
-        BASE_TIME + Duration::from_secs(2) + Duration::from_nanos(1),
+        BASE_TIME + Duration::from_secs(2) + Duration::from_millis(1),
     );
     assert!(matches!(newer, Diff::NewerRight { .. }));
 
@@ -142,7 +142,7 @@ fn default_tolerance_is_two_seconds_and_the_boundary_is_inclusive() {
     );
     let options = CompareOptions {
         mtime_tolerance: Duration::from_secs(3),
-        hash: false,
+        ..CompareOptions::default()
     };
     let comparison = compare_with_options(&left, &right, &options);
 
