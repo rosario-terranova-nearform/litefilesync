@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -115,6 +117,28 @@ impl PlanItem {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SummaryOperation {
+    Add,
+    Remove,
+}
+
+fn update_counter(
+    value: &mut u64,
+    amount: u64,
+    operation: SummaryOperation,
+) -> Result<(), PlanError> {
+    *value = match operation {
+        SummaryOperation::Add => value
+            .checked_add(amount)
+            .ok_or(PlanError::SummaryOverflow)?,
+        SummaryOperation::Remove => value
+            .checked_sub(amount)
+            .ok_or(PlanError::SummaryUnderflow)?,
+    };
+    Ok(())
+}
+
 /// An operation count and its regular-file byte total.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CountBytes {
@@ -123,15 +147,9 @@ pub struct CountBytes {
 }
 
 impl CountBytes {
-    fn add(&mut self, entry: &Entry) -> Result<(), PlanError> {
-        self.count = self
-            .count
-            .checked_add(1)
-            .ok_or(PlanError::SummaryOverflow)?;
-        self.bytes = self
-            .bytes
-            .checked_add(regular_file_bytes(entry))
-            .ok_or(PlanError::SummaryOverflow)?;
+    fn update(&mut self, entry: &Entry, operation: SummaryOperation) -> Result<(), PlanError> {
+        update_counter(&mut self.count, 1, operation)?;
+        update_counter(&mut self.bytes, regular_file_bytes(entry), operation)?;
         Ok(())
     }
 }
@@ -145,19 +163,23 @@ pub struct ReplacementSummary {
 }
 
 impl ReplacementSummary {
-    fn add(&mut self, source: &Entry, destination: &Entry) -> Result<(), PlanError> {
-        self.count = self
-            .count
-            .checked_add(1)
-            .ok_or(PlanError::SummaryOverflow)?;
-        self.source_bytes = self
-            .source_bytes
-            .checked_add(regular_file_bytes(source))
-            .ok_or(PlanError::SummaryOverflow)?;
-        self.destination_bytes = self
-            .destination_bytes
-            .checked_add(regular_file_bytes(destination))
-            .ok_or(PlanError::SummaryOverflow)?;
+    fn update(
+        &mut self,
+        source: &Entry,
+        destination: &Entry,
+        operation: SummaryOperation,
+    ) -> Result<(), PlanError> {
+        update_counter(&mut self.count, 1, operation)?;
+        update_counter(
+            &mut self.source_bytes,
+            regular_file_bytes(source),
+            operation,
+        )?;
+        update_counter(
+            &mut self.destination_bytes,
+            regular_file_bytes(destination),
+            operation,
+        )?;
         Ok(())
     }
 }
@@ -188,78 +210,70 @@ pub struct PlanSummary {
 impl PlanSummary {
     fn compute(comparison: &Comparison, items: &[PlanItem]) -> Result<Self, PlanError> {
         let mut summary = Self::default();
-
         for item in items {
-            let difference = &comparison.differences[item.diff_id.index()];
-            if item.is_override() {
-                summary.overrides = summary
-                    .overrides
-                    .checked_add(1)
-                    .ok_or(PlanError::SummaryOverflow)?;
-            }
+            summary.update_row(comparison, item, SummaryOperation::Add)?;
+        }
+        Ok(summary)
+    }
 
-            match item.action {
-                Action::CopyToRight => {
-                    let source = single_left(difference);
-                    if let Some(destination) = single_optional_right(difference) {
-                        summary.replace_on_right.add(source, destination)?;
-                    } else {
-                        summary.copy_to_right.add(source)?;
-                    }
-                }
-                Action::CopyToLeft => {
-                    let source = single_right(difference);
-                    if let Some(destination) = single_optional_left(difference) {
-                        summary.replace_on_left.add(source, destination)?;
-                    } else {
-                        summary.copy_to_left.add(source)?;
-                    }
-                }
-                Action::DeleteLeft => {
-                    summary.delete_left.add(single_left(difference))?;
-                }
-                Action::DeleteRight => {
-                    summary.delete_right.add(single_right(difference))?;
-                }
-                Action::Skip => match difference {
-                    Diff::Conflict { .. } => {
-                        summary.conflicts = summary
-                            .conflicts
-                            .checked_add(1)
-                            .ok_or(PlanError::SummaryOverflow)?;
-                    }
-                    Diff::StructuralConflict { .. } => {
-                        summary.structural_conflicts = summary
-                            .structural_conflicts
-                            .checked_add(1)
-                            .ok_or(PlanError::SummaryOverflow)?;
-                    }
-                    Diff::LeftOnly { .. } => {
-                        summary.skips.left_only = summary
-                            .skips
-                            .left_only
-                            .checked_add(1)
-                            .ok_or(PlanError::SummaryOverflow)?;
-                    }
-                    Diff::RightOnly { .. } => {
-                        summary.skips.right_only = summary
-                            .skips
-                            .right_only
-                            .checked_add(1)
-                            .ok_or(PlanError::SummaryOverflow)?;
-                    }
-                    Diff::NewerLeft { .. } | Diff::NewerRight { .. } | Diff::Equal { .. } => {
-                        summary.skips.paired = summary
-                            .skips
-                            .paired
-                            .checked_add(1)
-                            .ok_or(PlanError::SummaryOverflow)?;
-                    }
-                },
-            }
+    fn update_row(
+        &mut self,
+        comparison: &Comparison,
+        item: &PlanItem,
+        operation: SummaryOperation,
+    ) -> Result<(), PlanError> {
+        let difference = &comparison.differences[item.diff_id.index()];
+        if item.is_override() {
+            update_counter(&mut self.overrides, 1, operation)?;
         }
 
-        Ok(summary)
+        match item.action {
+            Action::CopyToRight => {
+                let source = single_left(difference);
+                if let Some(destination) = single_optional_right(difference) {
+                    self.replace_on_right
+                        .update(source, destination, operation)?;
+                } else {
+                    self.copy_to_right.update(source, operation)?;
+                }
+            }
+            Action::CopyToLeft => {
+                let source = single_right(difference);
+                if let Some(destination) = single_optional_left(difference) {
+                    self.replace_on_left
+                        .update(source, destination, operation)?;
+                } else {
+                    self.copy_to_left.update(source, operation)?;
+                }
+            }
+            Action::DeleteLeft => {
+                self.delete_left
+                    .update(single_left(difference), operation)?;
+            }
+            Action::DeleteRight => {
+                self.delete_right
+                    .update(single_right(difference), operation)?;
+            }
+            Action::Skip => match difference {
+                Diff::Conflict { .. } => {
+                    update_counter(&mut self.conflicts, 1, operation)?;
+                }
+                Diff::StructuralConflict { .. } => {
+                    update_counter(&mut self.structural_conflicts, 1, operation)?;
+                }
+                Diff::LeftOnly { .. } => {
+                    update_counter(&mut self.skips.left_only, 1, operation)?;
+                }
+                Diff::RightOnly { .. } => {
+                    update_counter(&mut self.skips.right_only, 1, operation)?;
+                }
+                Diff::NewerLeft { .. } | Diff::NewerRight { .. } | Diff::Equal { .. } => {
+                    update_counter(&mut self.skips.paired, 1, operation)?;
+                }
+            },
+        }
+
+        Ok(())
     }
 }
 
@@ -329,6 +343,71 @@ impl Default for SafetyPolicy {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct PlanTopology {
+    nonempty_directories: Vec<bool>,
+    left_children: Vec<Vec<usize>>,
+    right_children: Vec<Vec<usize>>,
+}
+
+impl PlanTopology {
+    fn new(differences: &[Diff]) -> Self {
+        let mut topology = Self {
+            nonempty_directories: vec![false; differences.len()],
+            left_children: vec![Vec::new(); differences.len()],
+            right_children: vec![Vec::new(); differences.len()],
+        };
+        let left_directories = directory_rows(differences, OrphanSide::Left);
+        let right_directories = directory_rows(differences, OrphanSide::Right);
+
+        for (index, difference) in differences.iter().enumerate() {
+            for entry in difference.left_entries() {
+                if let Some(parent) = nearest_directory(entry, &left_directories) {
+                    topology.nonempty_directories[parent] = true;
+                    topology.left_children[parent].push(index);
+                }
+            }
+            for entry in difference.right_entries() {
+                if let Some(parent) = nearest_directory(entry, &right_directories) {
+                    topology.nonempty_directories[parent] = true;
+                    topology.right_children[parent].push(index);
+                }
+            }
+        }
+        topology
+    }
+}
+
+fn directory_rows(differences: &[Diff], side: OrphanSide) -> HashMap<&Path, usize> {
+    let mut rows = HashMap::new();
+    for (index, difference) in differences.iter().enumerate() {
+        let entries = match side {
+            OrphanSide::Left => difference.left_entries(),
+            OrphanSide::Right => difference.right_entries(),
+        };
+        for entry in entries {
+            if entry.kind == EntryKind::Directory {
+                rows.insert(entry.path.as_path(), index);
+            }
+        }
+    }
+    rows
+}
+
+fn nearest_directory(entry: &Entry, directories: &HashMap<&Path, usize>) -> Option<usize> {
+    let mut ancestor = entry.path.as_path().parent();
+    while let Some(path) = ancestor {
+        if path.as_os_str().is_empty() {
+            break;
+        }
+        if let Some(index) = directories.get(path) {
+            return Some(*index);
+        }
+        ancestor = path.parent();
+    }
+    None
+}
+
 /// A reviewable plan that owns its comparison and all execution-time snapshots.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Plan {
@@ -337,54 +416,71 @@ pub struct Plan {
     mode: Mode,
     safety: SafetyPolicy,
     summary: PlanSummary,
+    topology: PlanTopology,
 }
 
 impl Plan {
-    /// Builds a plan after validating IDs, row actions, origins and structural issues.
-    /// Automatic mode-specific proposals are introduced by the planning task.
+    /// Builds a plan with explicit item states after validating all invariants.
+    ///
+    /// Most callers should use [`Plan::automatic`] to apply the mirror or update
+    /// action matrix. Nonempty directory actions are finalized from descendants.
     pub fn new(
         comparison: Comparison,
         mode: Mode,
         safety: SafetyPolicy,
         items: Vec<PlanItem>,
     ) -> Result<Self, PlanError> {
-        if comparison.has_structural_issues() {
-            return Err(PlanError::StructuralIssues);
-        }
-        if items.len() != comparison.differences.len() {
-            return Err(PlanError::ItemCount {
-                expected: comparison.differences.len(),
-                actual: items.len(),
-            });
-        }
+        let topology = PlanTopology::new(&comparison.differences);
+        Self::with_topology(comparison, mode, safety, items, topology)
+    }
 
-        for (position, item) in items.iter().enumerate() {
-            if item.id.index() != position {
-                return Err(PlanError::InvalidItemId {
-                    position,
-                    actual: item.id,
-                });
-            }
-            if item.diff_id.index() != position {
-                return Err(PlanError::InvalidDiffId {
-                    position,
-                    actual: item.diff_id,
-                });
-            }
-            let difference = &comparison.differences[position];
-            validate_origin(item)?;
-            validate_action(difference, item, item.proposed_action)?;
-            validate_action(difference, item, item.action)?;
-        }
-
-        let summary = PlanSummary::compute(&comparison, &items)?;
-        Ok(Self {
+    fn with_topology(
+        comparison: Comparison,
+        mode: Mode,
+        safety: SafetyPolicy,
+        items: Vec<PlanItem>,
+        topology: PlanTopology,
+    ) -> Result<Self, PlanError> {
+        validate_items(&comparison, &items, &topology.nonempty_directories)?;
+        let mut plan = Self {
             comparison,
             items,
             mode,
             safety,
-            summary,
-        })
+            summary: PlanSummary::default(),
+            topology,
+        };
+        plan.finalize_derived_actions();
+        validate_items(
+            &plan.comparison,
+            &plan.items,
+            &plan.topology.nonempty_directories,
+        )?;
+        plan.summary = PlanSummary::compute(&plan.comparison, &plan.items)?;
+        Ok(plan)
+    }
+
+    /// Applies the approved automatic mirror or update matrix without filesystem writes.
+    pub fn automatic(
+        comparison: Comparison,
+        mode: Mode,
+        safety: SafetyPolicy,
+    ) -> Result<Self, PlanError> {
+        let topology = PlanTopology::new(&comparison.differences);
+        let mut items = Vec::with_capacity(comparison.differences.len());
+        for (index, difference) in comparison.differences.iter().enumerate() {
+            let index = u32::try_from(index).map_err(|_| PlanError::TooManyItems)?;
+            let id = PlanItemId::from_index(index);
+            let diff_id = DiffId::from_index(index);
+            let action = automatic_action(difference, mode);
+            let origin = if topology.nonempty_directories[diff_id.index()] {
+                ActionOrigin::Derived
+            } else {
+                ActionOrigin::Proposed
+            };
+            items.push(PlanItem::new(id, diff_id, action, action, origin));
+        }
+        Self::with_topology(comparison, mode, safety, items, topology)
     }
 
     pub const fn comparison(&self) -> &Comparison {
@@ -418,6 +514,237 @@ impl Plan {
     pub const fn summary(&self) -> &PlanSummary {
         &self.summary
     }
+
+    /// Changes one editable row and incrementally updates all affected cached totals.
+    ///
+    /// Setting the proposed action restores `ActionOrigin::Proposed`. Structural
+    /// conflicts and nonempty directories are never editable. Descendant edits
+    /// can change derived actions on ancestor directories.
+    pub fn set_action(&mut self, id: PlanItemId, action: Action) -> Result<(), PlanError> {
+        let index = id.index();
+        if index >= self.items.len() || self.items[index].id != id {
+            return Err(PlanError::UnknownItem { item: id });
+        }
+        if self.topology.nonempty_directories[index] {
+            return Err(PlanError::NonemptyDirectory { item: id });
+        }
+
+        let old_item = self.items[index].clone();
+        let origin = if action == old_item.proposed_action {
+            ActionOrigin::Proposed
+        } else {
+            ActionOrigin::UserOverride
+        };
+        let candidate = PlanItem::new(
+            old_item.id,
+            old_item.diff_id,
+            old_item.proposed_action,
+            action,
+            origin,
+        );
+        validate_origin(&candidate)?;
+        validate_action(
+            &self.comparison.differences[index],
+            &candidate,
+            candidate.proposed_action,
+        )?;
+        validate_action(&self.comparison.differences[index], &candidate, action)?;
+
+        if candidate.action == old_item.action && candidate.origin == old_item.origin {
+            return Ok(());
+        }
+
+        let mut affected = vec![index];
+        for (ancestor, difference) in self.comparison.differences.iter().enumerate() {
+            if ancestor != index
+                && self.topology.nonempty_directories[ancestor]
+                && difference_contains(difference, &self.comparison.differences[index])
+            {
+                affected.push(ancestor);
+            }
+        }
+        affected.sort_unstable();
+        affected.dedup();
+        let old_items = affected
+            .iter()
+            .map(|index| (*index, self.items[*index].clone()))
+            .collect::<Vec<_>>();
+
+        self.items[index] = candidate;
+        self.finalize_derived_actions();
+
+        let mut summary = self.summary;
+        let update_result = (|| {
+            for (_, old_item) in &old_items {
+                summary.update_row(&self.comparison, old_item, SummaryOperation::Remove)?;
+            }
+            for affected_index in &affected {
+                summary.update_row(
+                    &self.comparison,
+                    &self.items[*affected_index],
+                    SummaryOperation::Add,
+                )?;
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = update_result {
+            for (old_index, old_item) in old_items {
+                self.items[old_index] = old_item;
+            }
+            return Err(error);
+        }
+
+        self.summary = summary;
+        Ok(())
+    }
+
+    /// Approves a versioning or trash plan and creates the immutable execution boundary.
+    ///
+    /// Permanent deletion deliberately requires [`Plan::approve_permanent`] instead.
+    pub fn approve(mut self) -> Result<ApprovedPlan, PlanError> {
+        if self.safety.deletion_policy == DeletionPolicy::Permanent {
+            return Err(PlanError::PermanentApprovalRequired);
+        }
+        self.finalize_for_approval()?;
+        Ok(ApprovedPlan { plan: self })
+    }
+
+    /// Approves permanent deletion with a distinct, per-run explicit confirmation token.
+    pub fn approve_permanent(
+        mut self,
+        _approval: PermanentDeletionApproval,
+    ) -> Result<ApprovedPlan, PlanError> {
+        if self.safety.deletion_policy != DeletionPolicy::Permanent {
+            return Err(PlanError::UnexpectedPermanentApproval);
+        }
+        self.finalize_for_approval()?;
+        Ok(ApprovedPlan { plan: self })
+    }
+
+    fn finalize_for_approval(&mut self) -> Result<(), PlanError> {
+        if self.comparison.has_structural_issues() {
+            return Err(PlanError::StructuralIssues);
+        }
+        self.finalize_derived_actions();
+        validate_items(
+            &self.comparison,
+            &self.items,
+            &self.topology.nonempty_directories,
+        )?;
+        self.summary = PlanSummary::compute(&self.comparison, &self.items)?;
+        Ok(())
+    }
+
+    fn finalize_derived_actions(&mut self) {
+        let mut directories = (0..self.items.len())
+            .filter(|index| self.topology.nonempty_directories[*index])
+            .collect::<Vec<_>>();
+        directories.sort_by_key(|index| {
+            Reverse(
+                self.comparison.differences[*index]
+                    .path()
+                    .as_path()
+                    .components()
+                    .count(),
+            )
+        });
+
+        let mut actions = self
+            .items
+            .iter()
+            .map(|item| item.action)
+            .collect::<Vec<_>>();
+        for index in directories {
+            let difference = &self.comparison.differences[index];
+            let action = match difference {
+                Diff::LeftOnly { left } if left.kind == EntryKind::Directory => {
+                    derived_orphan_action(
+                        &self.topology.left_children[index],
+                        &actions,
+                        OrphanSide::Left,
+                    )
+                }
+                Diff::RightOnly { right } if right.kind == EntryKind::Directory => {
+                    derived_orphan_action(
+                        &self.topology.right_children[index],
+                        &actions,
+                        OrphanSide::Right,
+                    )
+                }
+                _ => Action::Skip,
+            };
+            actions[index] = action;
+            self.items[index].action = action;
+            self.items[index].origin = ActionOrigin::Derived;
+        }
+    }
+}
+
+/// An immutable plan that has crossed the explicit approval boundary.
+///
+/// There is intentionally no conversion from an unapproved [`Plan`]. Execution
+/// APIs accept this type rather than accepting a plan directly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovedPlan {
+    plan: Plan,
+}
+
+impl ApprovedPlan {
+    pub const fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub const fn comparison(&self) -> &Comparison {
+        self.plan.comparison()
+    }
+
+    pub fn items(&self) -> &[PlanItem] {
+        self.plan.items()
+    }
+
+    pub fn item(&self, id: PlanItemId) -> Option<&PlanItem> {
+        self.plan.item(id)
+    }
+
+    pub fn difference(&self, id: DiffId) -> Option<&Diff> {
+        self.plan.difference(id)
+    }
+
+    pub const fn mode(&self) -> Mode {
+        self.plan.mode()
+    }
+
+    pub const fn safety_policy(&self) -> &SafetyPolicy {
+        self.plan.safety_policy()
+    }
+
+    pub const fn summary(&self) -> &PlanSummary {
+        self.plan.summary()
+    }
+
+    /// Returns the plan for inspection or a later fresh approval workflow.
+    /// Execution still requires reconstructing an `ApprovedPlan` through approval.
+    pub fn into_plan(self) -> Plan {
+        self.plan
+    }
+}
+
+/// Proof that permanent deletion was explicitly confirmed for one execution flow.
+/// The token carries no persistent configuration and cannot be constructed by default.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PermanentDeletionApproval {
+    _private: (),
+}
+
+impl PermanentDeletionApproval {
+    pub fn new(confirmation: &str) -> Result<Self, PlanError> {
+        if confirmation == "DELETE" {
+            Ok(Self { _private: () })
+        } else {
+            Err(PlanError::InvalidPermanentConfirmation)
+        }
+    }
 }
 
 /// Plan model validation failures.
@@ -427,10 +754,14 @@ pub enum PlanError {
     StructuralIssues,
     #[error("plan has {actual} items but its comparison requires {expected}")]
     ItemCount { expected: usize, actual: usize },
+    #[error("a plan cannot contain more than {} items", u32::MAX)]
+    TooManyItems,
     #[error("plan item at position {position} has invalid ID {actual:?}")]
     InvalidItemId { position: usize, actual: PlanItemId },
     #[error("plan item at position {position} references invalid difference {actual:?}")]
     InvalidDiffId { position: usize, actual: DiffId },
+    #[error("plan item {item:?} does not exist")]
+    UnknownItem { item: PlanItemId },
     #[error("plan item {item:?} has inconsistent action origin")]
     InvalidOrigin { item: PlanItemId },
     #[error("action {action:?} is not legal for plan item {item:?} and difference {diff:?}")]
@@ -439,10 +770,83 @@ pub enum PlanError {
         diff: DiffId,
         action: Action,
     },
+    #[error("nonempty directory plan item {item:?} has a derived action and cannot be edited")]
+    NonemptyDirectory { item: PlanItemId },
     #[error("plan summary exceeds the available 64-bit counters")]
     SummaryOverflow,
+    #[error("cached plan totals are inconsistent")]
+    SummaryUnderflow,
     #[error("versioning path must be absolute: {}", path.display())]
     RelativeVersioningPath { path: PathBuf },
+    #[error("permanent deletion requires explicit per-run permanent approval")]
+    PermanentApprovalRequired,
+    #[error("permanent approval was supplied for a non-permanent deletion policy")]
+    UnexpectedPermanentApproval,
+    #[error("permanent deletion confirmation must be exactly DELETE")]
+    InvalidPermanentConfirmation,
+}
+
+/// Returns the automatic action for one row under the selected mode.
+pub const fn automatic_action(difference: &Diff, mode: Mode) -> Action {
+    match difference {
+        Diff::LeftOnly { .. } => Action::CopyToRight,
+        Diff::RightOnly { .. } => match mode {
+            Mode::Mirror => Action::DeleteRight,
+            Mode::Update => Action::Skip,
+        },
+        Diff::NewerLeft { .. } => Action::CopyToRight,
+        Diff::NewerRight { .. } => match mode {
+            Mode::Mirror => Action::CopyToRight,
+            Mode::Update => Action::Skip,
+        },
+        Diff::Conflict { .. } | Diff::Equal { .. } | Diff::StructuralConflict { .. } => {
+            Action::Skip
+        }
+    }
+}
+
+fn validate_items(
+    comparison: &Comparison,
+    items: &[PlanItem],
+    nonempty_directories: &[bool],
+) -> Result<(), PlanError> {
+    if comparison.has_structural_issues() {
+        return Err(PlanError::StructuralIssues);
+    }
+    if items.len() != comparison.differences.len() {
+        return Err(PlanError::ItemCount {
+            expected: comparison.differences.len(),
+            actual: items.len(),
+        });
+    }
+
+    for (position, item) in items.iter().enumerate() {
+        if item.id.index() != position {
+            return Err(PlanError::InvalidItemId {
+                position,
+                actual: item.id,
+            });
+        }
+        if item.diff_id.index() != position {
+            return Err(PlanError::InvalidDiffId {
+                position,
+                actual: item.diff_id,
+            });
+        }
+        let difference = &comparison.differences[position];
+        validate_origin(item)?;
+        let nonempty = nonempty_directories[position];
+        if nonempty && item.origin != ActionOrigin::Derived && !difference.is_structural_conflict()
+        {
+            return Err(PlanError::NonemptyDirectory { item: item.id });
+        }
+        if !nonempty && item.origin == ActionOrigin::Derived {
+            return Err(PlanError::InvalidOrigin { item: item.id });
+        }
+        validate_action(difference, item, item.proposed_action)?;
+        validate_action(difference, item, item.action)?;
+    }
+    Ok(())
 }
 
 fn validate_origin(item: &PlanItem) -> Result<(), PlanError> {
@@ -490,6 +894,49 @@ fn invalid_action(item: &PlanItem, action: Action) -> PlanError {
         diff: item.diff_id,
         action,
     }
+}
+
+#[derive(Clone, Copy)]
+enum OrphanSide {
+    Left,
+    Right,
+}
+
+fn derived_orphan_action(children: &[usize], actions: &[Action], side: OrphanSide) -> Action {
+    let (copy, delete) = match side {
+        OrphanSide::Left => (Action::CopyToRight, Action::DeleteLeft),
+        OrphanSide::Right => (Action::CopyToLeft, Action::DeleteRight),
+    };
+    if children.iter().any(|index| actions[*index] == copy) {
+        return copy;
+    }
+    if !children.is_empty() && children.iter().all(|index| actions[*index] == delete) {
+        delete
+    } else {
+        Action::Skip
+    }
+}
+
+fn difference_contains(directory: &Diff, descendant: &Diff) -> bool {
+    difference_is_descendant(directory, descendant, OrphanSide::Left)
+        || difference_is_descendant(directory, descendant, OrphanSide::Right)
+}
+
+fn difference_is_descendant(directory: &Diff, descendant: &Diff, side: OrphanSide) -> bool {
+    let (directories, candidates) = match side {
+        OrphanSide::Left => (directory.left_entries(), descendant.left_entries()),
+        OrphanSide::Right => (directory.right_entries(), descendant.right_entries()),
+    };
+    directories.iter().any(|directory| {
+        directory.kind == EntryKind::Directory
+            && candidates.iter().any(|candidate| {
+                candidate.path != directory.path
+                    && candidate
+                        .path
+                        .as_path()
+                        .starts_with(directory.path.as_path())
+            })
+    })
 }
 
 fn single_left(difference: &Diff) -> &Entry {

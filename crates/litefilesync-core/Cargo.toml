@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 blake3.workspace = true
 thiserror.workspace = true
+trash.workspace = true
 walkdir.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -6,7 +6,7 @@ Its workflow is inspired by the compare, review and synchronize workflow popular
 
 ## Project status
 
-The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison, case-sensitivity policies, the `compare` CLI command and the plan data model exist. Automatic plan generation, synchronization, approval and the TUI are not implemented yet. This README describes the intended behavior of version 1, including functionality that is not yet available.
+The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison, case-sensitivity policies and the `compare` CLI command exist. The core also generates mirror and update plans, validates overrides and approval, and provides approval-gated copy, data-protection and deletion primitives. Ordered whole-plan execution, the `sync` command, interactive confirmation and the TUI are not implemented yet. This README describes the intended behavior of version 1, including functionality that is not yet available.
 
 Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
 
@@ -84,8 +84,8 @@ The library contains all filesystem and synchronization logic. It has no depende
 - `scan`: root validation, recursive traversal, progress and scan issues.
 - `case`: read-only case-sensitivity detection and lossless case-matching keys.
 - `compare`: path matching, metadata comparison, hashing and differences.
-- `plan`: plan types and summaries; automatic actions, overrides and approval are planned next.
-- `execute`: approved execution, progress, cancellation, protection backends and per-file results.
+- `plan`: automatic actions, validated overrides, derived directory actions, cached summaries and explicit approval.
+- `execute`: approval-gated action primitives, stale checks, streaming copies, protection backends, deletion and cancellation cleanup. Ordered whole-plan execution and progress reporting are planned next.
 - `filter`: ordered, explicit gitignore-style rules.
 
 The core uses `thiserror` for structured errors.

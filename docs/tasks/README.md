@@ -24,11 +24,11 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-008](LFS-008.md) | Add scan and comparison integration tests | Complete |
 | [LFS-009](LFS-009.md) | Establish CI and verify scanning and comparison | Complete |
 | [LFS-010](LFS-010.md) | Define plan, action and safety types | Complete |
-| [LFS-011](LFS-011.md) | Implement automatic plan generation | Not started |
-| [LFS-012](LFS-012.md) | Implement validated action editing and approval | Not started |
-| [LFS-013](LFS-013.md) | Implement data protection backends | Not started |
-| [LFS-014](LFS-014.md) | Implement atomic copy and stale snapshot validation | Not started |
-| [LFS-015](LFS-015.md) | Implement safe deletion and directory handling | Not started |
+| [LFS-011](LFS-011.md) | Implement automatic plan generation | Complete |
+| [LFS-012](LFS-012.md) | Implement validated action editing and approval | Complete |
+| [LFS-013](LFS-013.md) | Implement data protection backends | Complete |
+| [LFS-014](LFS-014.md) | Implement atomic copy and stale snapshot validation | Complete |
+| [LFS-015](LFS-015.md) | Implement safe deletion and directory handling | Complete |
 | [LFS-016](LFS-016.md) | Implement ordered, cancellable execution | Not started |
 | [LFS-017](LFS-017.md) | Add `sync`, confirmation and `--dry-run` | Not started |
 | [LFS-018](LFS-018.md) | Add execution and safety integration tests | Not started |

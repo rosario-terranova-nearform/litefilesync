@@ -8,9 +8,9 @@ This file contains only agent workflow and engineering guidance. Avoid duplicati
 
 ## Project status
 
-`LFS-001` through `LFS-010` are complete. The workspace includes the entry model, non-destructive scanning, metadata and BLAKE3 comparison, case-sensitivity policies, the `compare` CLI command, integration tests, the CI workflow and the plan data model. Automatic plan generation, synchronization, the remaining CLI commands and the TUI remain unimplemented.
+`LFS-001` through `LFS-015` are complete. The workspace includes scanning and comparison, the `compare` CLI command, automatic and editable plans, explicit approval, and approval-gated protection, copy and deletion primitives. Ordered whole-plan execution, the `sync` command, the remaining CLI commands and the TUI remain unimplemented.
 
-Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-011` is the next implementation task.
+Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-016` is the next implementation task.
 
 ## Project constraints
 
