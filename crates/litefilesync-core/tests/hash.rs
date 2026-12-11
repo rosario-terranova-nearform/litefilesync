@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use litefilesync_core::{
-    compare_with_options, CompareOptions, Comparison, ConflictReason, Diff, Entry, EntryKind,
-    IssueSeverity, PortablePermissions, RelativePath, Scan, ScanIssueKind, ScanSide,
+    compare_with_options, compare_with_options_cancellable, CompareOptions, Comparison,
+    ConflictReason, Diff, Entry, EntryKind, Error, IssueSeverity, PortablePermissions,
+    RelativePath, Scan, ScanCancellation, ScanIssueKind, ScanSide,
 };
 use tempfile::TempDir;
 
@@ -243,4 +244,30 @@ fn hash_read_failures_are_structural_and_preserve_comparison_output() {
     let right_failure = difference_at(&comparison, "right-failure");
     assert!(right_failure.left().unwrap().content_hash.is_some());
     assert!(right_failure.right().unwrap().content_hash.is_none());
+}
+
+#[test]
+fn pre_cancelled_hashed_comparison_returns_cancellation_not_a_structural_issue() {
+    let (_temporary, left_root, right_root) = roots();
+    fs::write(left_root.join("file"), b"same").unwrap();
+    fs::write(right_root.join("file"), b"same").unwrap();
+    let left = litefilesync_core::scan(&left_root).unwrap();
+    let right = litefilesync_core::scan(&right_root).unwrap();
+    let cancellation = ScanCancellation::new();
+    cancellation.cancel();
+
+    let error = compare_with_options_cancellable(
+        &left,
+        &right,
+        &CompareOptions {
+            hash: true,
+            case_sensitivity: litefilesync_core::CaseSensitivity::Sensitive,
+            ..CompareOptions::default()
+        },
+        &cancellation,
+    )
+    .err()
+    .unwrap();
+
+    assert!(matches!(error, Error::ComparisonCancelled));
 }

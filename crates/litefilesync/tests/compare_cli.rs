@@ -195,22 +195,24 @@ fn missing_root_is_a_fatal_error() {
 }
 
 #[test]
-fn positional_roots_report_that_the_tui_is_not_yet_available() {
+fn positional_root_help_exposes_the_tui_mode_without_starting_a_terminal() {
     let (_temporary, left, right) = roots();
 
     let output = Command::new(BINARY)
         .arg(&left)
         .arg(&right)
+        .arg("--help")
         .output()
         .expect("failed to run litefilesync");
     let result = cli_result(output);
 
-    assert_eq!(result.code, 3, "stderr: {}", result.stderr);
-    assert!(result.stdout.is_empty(), "stdout: {}", result.stdout);
-    assert_eq!(
-        result.stderr,
-        "litefilesync: the interactive TUI is not yet available\n"
+    assert_eq!(result.code, 0, "stderr: {}", result.stderr);
+    assert!(
+        result.stdout.contains("--mode"),
+        "stdout: {}",
+        result.stdout
     );
+    assert!(result.stderr.is_empty(), "stderr: {}", result.stderr);
 }
 
 #[derive(Debug, Eq, PartialEq)]

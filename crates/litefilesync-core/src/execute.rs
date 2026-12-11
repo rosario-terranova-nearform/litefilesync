@@ -1,9 +1,9 @@
-//! Approval-gated copy, replacement and deletion primitives.
+//! Approval-gated ordered execution and filesystem safety primitives.
 //!
-//! This module deliberately does not provide whole-plan ordering or progress
-//! reporting yet. The ordered worker is implemented by the following execution
-//! task. Every operation requires an [`ApprovedPlan`] and performs stale snapshot
-//! checks immediately before modifying a synchronized tree.
+//! Every operation requires an [`ApprovedPlan`] and performs stale snapshot
+//! checks immediately before modifying a synchronized tree. Ordered execution
+//! is sequential, reports independent action failures and never attempts a
+//! global rollback.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -21,6 +21,13 @@ use thiserror::Error;
 use crate::{
     Action, ApprovedPlan, DeletionPolicy, Diff, Entry, EntryKind, PlanItemId, PortablePermissions,
     RelativePath, ScanSide,
+};
+
+mod ordered;
+
+pub use ordered::{
+    execute, execute_with_cancellation, execute_with_progress, ExecuteReport, ExecutionEvent,
+    ExecutionPhase, ExecutionProgress, ExecutionWorker,
 };
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -65,6 +72,7 @@ pub enum ActionErrorKind {
     DestinationUnexpectedlyPresent,
     DirectoryNotEmpty,
     UnsupportedSpecialFile,
+    ParentFailed,
     Io,
     Protection,
     Restoration,
@@ -79,6 +87,7 @@ impl ActionErrorKind {
                 | Self::DestinationUnexpectedlyPresent
                 | Self::DirectoryNotEmpty
                 | Self::UnsupportedSpecialFile
+                | Self::ParentFailed
         )
     }
 }
@@ -217,9 +226,9 @@ pub enum ExecuteError {
 
 /// Executes individual actions from an approved plan.
 ///
-/// This is the low-level engine used to test copy and deletion safety. It does
-/// not impose whole-plan order; the ordered sequential driver belongs to LFS-016.
-/// Constructing the engine creates no temporary or backup artifacts.
+/// Most callers should use [`execute`] or [`ExecutionWorker`] for deterministic
+/// whole-plan ordering. Constructing this engine creates no temporary or backup
+/// artifacts.
 pub struct ActionExecutor<'a> {
     plan: &'a ApprovedPlan,
     left_root: PathBuf,
@@ -255,6 +264,15 @@ impl<'a> ActionExecutor<'a> {
 
     /// Executes one action without changing any other plan row.
     pub fn execute_item(&mut self, id: PlanItemId) -> ActionResult {
+        self.execute_item_with_observer(id, &mut |_| {})
+    }
+
+    /// Executes one action and reports cumulative bytes streamed for its file copy.
+    fn execute_item_with_observer(
+        &mut self,
+        id: PlanItemId,
+        observer: &mut dyn FnMut(u64),
+    ) -> ActionResult {
         let Some(item) = self.plan.item(id).cloned() else {
             return ActionResult::failed(
                 id,
@@ -289,7 +307,12 @@ impl<'a> ActionExecutor<'a> {
             Action::CopyToRight | Action::CopyToLeft => {
                 let operation =
                     CopyOperation::new(&self.left_root, &self.right_root, &difference, action);
-                copy_entry(operation, &self.cancellation, &mut self.protection)
+                copy_entry(
+                    operation,
+                    &self.cancellation,
+                    &mut self.protection,
+                    Some(observer),
+                )
             }
             Action::DeleteLeft | Action::DeleteRight => {
                 let operation =
@@ -585,6 +608,7 @@ fn copy_entry(
     operation: CopyOperation,
     cancellation: &ExecutionCancellation,
     protection: &mut Protection,
+    observer: Option<&mut dyn FnMut(u64)>,
 ) -> Result<OperationOutcome, ActionError> {
     let source_path = operation.source_root.join(operation.source.path.as_path());
     let destination_relative = operation
@@ -611,7 +635,7 @@ fn copy_entry(
             &operation.source,
             destination_parent,
             cancellation,
-            None,
+            observer,
         )?,
         EntryKind::Symlink => {
             prepare_symlink_copy(&source_path, &operation.source, destination_parent).map(Some)?

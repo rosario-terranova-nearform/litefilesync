@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use litefilesync_core::CaseSensitivity;
+use litefilesync_core::{CaseSensitivity, Mode};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -14,28 +14,27 @@ use litefilesync_core::CaseSensitivity;
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
-    /// Left root for the future interactive TUI.
+    /// Left root for the interactive TUI.
     #[arg(value_name = "LEFT", requires = "right")]
     pub left: Option<PathBuf>,
-    /// Right root for the future interactive TUI.
+    /// Right root for the interactive TUI.
     #[arg(value_name = "RIGHT")]
     pub right: Option<PathBuf>,
+    /// Initial synchronization mode for the interactive TUI.
+    #[arg(long, value_enum, default_value_t = ModeValue::Update)]
+    pub mode: ModeValue,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Print all non-equal differences without modifying either root.
     Compare(CompareArgs),
+    /// Review, confirm and execute a synchronization plan.
+    Sync(SyncArgs),
 }
 
-#[derive(Debug, Args)]
-pub struct CompareArgs {
-    /// Left directory tree.
-    #[arg(value_name = "LEFT", required = true)]
-    pub left: PathBuf,
-    /// Right directory tree.
-    #[arg(value_name = "RIGHT", required = true)]
-    pub right: PathBuf,
+#[derive(Clone, Debug, Args)]
+pub struct ComparisonArgs {
     /// Compare paired regular files using streamed BLAKE3 hashes.
     #[arg(long)]
     pub hash: bool,
@@ -50,6 +49,54 @@ pub struct CompareArgs {
         default_value_t = CaseSensitivityValue::Auto
     )]
     pub case_sensitivity: CaseSensitivityValue,
+}
+
+#[derive(Debug, Args)]
+pub struct CompareArgs {
+    /// Left directory tree.
+    #[arg(value_name = "LEFT", required = true)]
+    pub left: PathBuf,
+    /// Right directory tree.
+    #[arg(value_name = "RIGHT", required = true)]
+    pub right: PathBuf,
+    #[command(flatten)]
+    pub comparison: ComparisonArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Left directory tree.
+    #[arg(value_name = "LEFT", required = true)]
+    pub left: PathBuf,
+    /// Right directory tree.
+    #[arg(value_name = "RIGHT", required = true)]
+    pub right: PathBuf,
+    /// Synchronization direction and right-only deletion behavior.
+    #[arg(long, value_enum, required = true)]
+    pub mode: ModeValue,
+    #[command(flatten)]
+    pub comparison: ComparisonArgs,
+    /// Print the plan without approval, execution or backup artifacts.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Preauthorize the displayed plan for noninteractive execution.
+    #[arg(long)]
+    pub yes: bool,
+    /// Protection for deleted and replaced data.
+    #[arg(long, value_enum, default_value_t = DeletionPolicyValue::Versioning)]
+    pub deletion_policy: DeletionPolicyValue,
+    /// Select permanent deletion for this run instead of data protection.
+    #[arg(long, conflicts_with = "deletion_policy")]
+    pub permanent_deletion: bool,
+    /// Explicit DELETE token required for noninteractive permanent deletion.
+    #[arg(long, value_name = "DELETE", requires = "permanent_deletion")]
+    pub confirm_permanent_deletion: Option<String>,
+    /// Absolute versioning directory override for the left root.
+    #[arg(long, value_name = "PATH")]
+    pub left_versioning_path: Option<PathBuf>,
+    /// Absolute versioning directory override for the right root.
+    #[arg(long, value_name = "PATH")]
+    pub right_versioning_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -67,5 +114,73 @@ impl From<CaseSensitivityValue> for CaseSensitivity {
             CaseSensitivityValue::Sensitive => Self::Sensitive,
             CaseSensitivityValue::Insensitive => Self::Insensitive,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum ModeValue {
+    Mirror,
+    #[default]
+    Update,
+}
+
+impl From<ModeValue> for Mode {
+    fn from(value: ModeValue) -> Self {
+        match value {
+            ModeValue::Mirror => Self::Mirror,
+            ModeValue::Update => Self::Update,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum DeletionPolicyValue {
+    #[default]
+    Versioning,
+    Trash,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_requires_an_explicit_mode_for_positional_roots() {
+        let error = Cli::try_parse_from(["litefilesync", "sync", "left", "right"])
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
+    fn permanent_confirmation_requires_the_permanent_opt_in() {
+        let error = Cli::try_parse_from([
+            "litefilesync",
+            "sync",
+            "left",
+            "right",
+            "--mode",
+            "mirror",
+            "--confirm-permanent-deletion",
+            "DELETE",
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
+    fn tui_roots_default_to_update_and_accept_mirror() {
+        let cli = Cli::try_parse_from(["litefilesync", "left", "right"]).unwrap();
+        assert_eq!(cli.mode, ModeValue::Update);
+        let cli =
+            Cli::try_parse_from(["litefilesync", "left", "right", "--mode", "mirror"]).unwrap();
+        assert_eq!(cli.mode, ModeValue::Mirror);
     }
 }

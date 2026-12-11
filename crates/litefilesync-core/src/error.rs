@@ -45,6 +45,9 @@ pub enum Error {
     /// Cooperative cancellation stopped the scan between directory items.
     #[error("scan cancelled")]
     ScanCancelled,
+    /// Cooperative cancellation stopped comparison between rows or during hashing.
+    #[error("comparison cancelled")]
+    ComparisonCancelled,
     /// An underlying filesystem operation failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),

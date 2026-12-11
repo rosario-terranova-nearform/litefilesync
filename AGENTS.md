@@ -8,9 +8,9 @@ This file contains only agent workflow and engineering guidance. Avoid duplicati
 
 ## Project status
 
-`LFS-001` through `LFS-015` are complete. The workspace includes scanning and comparison, the `compare` CLI command, automatic and editable plans, explicit approval, and approval-gated protection, copy and deletion primitives. Ordered whole-plan execution, the `sync` command, the remaining CLI commands and the TUI remain unimplemented.
+`LFS-001` through `LFS-020` are complete. The workspace includes scanning and comparison, the `compare` and `sync` CLI commands, automatic and editable plans, explicit approval, ordered cancellable execution, and approval-gated protection, copy and deletion primitives. A read-only TUI application shell runs scanning, comparison and planning on a background worker. Detailed TUI rows, navigation, editing and interactive synchronization remain unimplemented.
 
-Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-016` is the next implementation task.
+Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-021` is the next implementation task.
 
 ## Project constraints
 
@@ -81,8 +81,8 @@ Treat these README sections as normative references when implementing the corres
 | Legal user overrides | [Manual action overrides](README.md#manual-action-overrides) |
 | Approval, stale checks, backups and execution order | [Data safety](README.md#data-safety) |
 | Preserved and ignored metadata | [Metadata scope](README.md#metadata-scope) |
-| CLI syntax and output | [Planned CLI](README.md#planned-cli) |
-| TUI keys and interaction | [Planned TUI](README.md#planned-tui) |
+| CLI syntax and output | [Synchronization CLI and planned workflows](README.md#synchronization-cli-and-planned-workflows) |
+| TUI keys and interaction | [TUI shell and planned interface](README.md#tui-shell-and-planned-interface) |
 | Persistent filter semantics | [Filters](README.md#filters) |
 | TOML schema and option precedence | [Profiles](README.md#profiles) |
 | Process result behavior | [Exit codes](README.md#exit-codes) |

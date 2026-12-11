@@ -29,11 +29,11 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-013](LFS-013.md) | Implement data protection backends | Complete |
 | [LFS-014](LFS-014.md) | Implement atomic copy and stale snapshot validation | Complete |
 | [LFS-015](LFS-015.md) | Implement safe deletion and directory handling | Complete |
-| [LFS-016](LFS-016.md) | Implement ordered, cancellable execution | Not started |
-| [LFS-017](LFS-017.md) | Add `sync`, confirmation and `--dry-run` | Not started |
-| [LFS-018](LFS-018.md) | Add execution and safety integration tests | Not started |
-| [LFS-019](LFS-019.md) | Document synchronization safety and verify execution | Not started |
-| [LFS-020](LFS-020.md) | Add the TUI application and worker architecture | Not started |
+| [LFS-016](LFS-016.md) | Implement ordered, cancellable execution | Complete |
+| [LFS-017](LFS-017.md) | Add `sync`, confirmation and `--dry-run` | Complete |
+| [LFS-018](LFS-018.md) | Add execution and safety integration tests | Complete |
+| [LFS-019](LFS-019.md) | Document synchronization safety and verify execution | Complete |
+| [LFS-020](LFS-020.md) | Add the TUI application and worker architecture | Complete |
 | [LFS-021](LFS-021.md) | Implement the virtualized two-panel comparison list | Not started |
 | [LFS-022](LFS-022.md) | Add navigation, view filtering and status totals | Not started |
 | [LFS-023](LFS-023.md) | Add rescanning and scan progress views | Not started |

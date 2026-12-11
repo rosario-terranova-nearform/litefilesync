@@ -9,7 +9,8 @@ use std::vec::IntoIter;
 
 use crate::case::{resolve_case_matching, CaseKey, CaseMatching};
 use crate::{
-    CaseSensitivity, Entry, EntryKind, IssueSeverity, RelativePath, Scan, ScanIssue, ScanIssueKind,
+    CaseSensitivity, Entry, EntryKind, Error, IssueSeverity, RelativePath, Scan, ScanCancellation,
+    ScanIssue, ScanIssueKind,
 };
 
 /// Options that control file comparison.
@@ -233,6 +234,28 @@ pub fn compare(left: &Scan, right: &Scan) -> Comparison {
 /// needed. With hashing enabled, every paired regular file is read through a
 /// fixed-size buffer and its resulting hash is stored in the entry snapshot.
 pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions) -> Comparison {
+    compare_impl(left, right, options, None)
+        .unwrap_or_else(|_| unreachable!("comparison without cancellation cannot be cancelled"))
+}
+
+/// Compares two scans and observes cooperative cancellation between rows and
+/// during streamed hashing. Cancellation is not turned into a structural issue.
+pub fn compare_with_options_cancellable(
+    left: &Scan,
+    right: &Scan,
+    options: &CompareOptions,
+    cancellation: &ScanCancellation,
+) -> Result<Comparison, Error> {
+    compare_impl(left, right, options, Some(cancellation))
+}
+
+fn compare_impl(
+    left: &Scan,
+    right: &Scan,
+    options: &CompareOptions,
+    cancellation: Option<&ScanCancellation>,
+) -> Result<Comparison, Error> {
+    check_cancellation(cancellation)?;
     let mut left_entries = left.entries.clone();
     let mut right_entries = right.entries.clone();
     left_entries.sort_by(|left, right| left.path.cmp(&right.path));
@@ -253,24 +276,23 @@ pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions)
         .collect::<Vec<_>>();
 
     let matching = resolve_case_matching(options.case_sensitivity, &left.root, &right.root);
+    check_cancellation(cancellation)?;
+    let context = CompareContext {
+        left_root: &left.root,
+        right_root: &right.root,
+        options,
+        cancellation,
+    };
     let differences = match matching {
         CaseMatching::Sensitive => compare_entries(
             left_entries.into_iter().peekable(),
             right_entries.into_iter().peekable(),
-            &left.root,
-            &right.root,
-            options,
+            &context,
             &mut issues,
-        ),
-        CaseMatching::Insensitive | CaseMatching::Unknown => compare_case_entries(
-            left_entries,
-            right_entries,
-            &left.root,
-            &right.root,
-            options,
-            matching,
-            &mut issues,
-        ),
+        )?,
+        CaseMatching::Insensitive | CaseMatching::Unknown => {
+            compare_case_entries(left_entries, right_entries, matching, &context, &mut issues)?
+        }
     };
 
     issues.sort_by(|left, right| {
@@ -279,28 +301,43 @@ pub fn compare_with_options(left: &Scan, right: &Scan, options: &CompareOptions)
             .cmp(&right.issue.path)
             .then_with(|| left.side.cmp(&right.side))
     });
+    check_cancellation(cancellation)?;
 
-    Comparison {
+    Ok(Comparison {
         left_root: left.root.clone(),
         right_root: right.root.clone(),
         options: options.clone(),
         differences,
         issues,
+    })
+}
+
+fn check_cancellation(cancellation: Option<&ScanCancellation>) -> Result<(), Error> {
+    if cancellation.is_some_and(ScanCancellation::is_cancelled) {
+        Err(Error::ComparisonCancelled)
+    } else {
+        Ok(())
     }
+}
+
+struct CompareContext<'a> {
+    left_root: &'a Path,
+    right_root: &'a Path,
+    options: &'a CompareOptions,
+    cancellation: Option<&'a ScanCancellation>,
 }
 
 fn compare_entries(
     mut left: Peekable<IntoIter<Entry>>,
     mut right: Peekable<IntoIter<Entry>>,
-    left_root: &Path,
-    right_root: &Path,
-    options: &CompareOptions,
+    context: &CompareContext<'_>,
     issues: &mut Vec<ComparisonIssue>,
-) -> Vec<Diff> {
+) -> Result<Vec<Diff>, Error> {
     let capacity = left.size_hint().0.max(right.size_hint().0);
     let mut differences = Vec::with_capacity(capacity);
 
     loop {
+        check_cancellation(context.cancellation)?;
         let ordering = match (left.peek(), right.peek()) {
             (Some(left), Some(right)) => left.path.cmp(&right.path),
             (Some(_), None) => Ordering::Less,
@@ -320,14 +357,12 @@ fn compare_entries(
             Ordering::Equal => {
                 let left = left.next().expect("peeked left entry must exist");
                 let right = right.next().expect("peeked right entry must exist");
-                differences.push(compare_paired(
-                    left, left_root, right, right_root, options, issues,
-                ));
+                differences.push(compare_paired(left, right, context, issues)?);
             }
         }
     }
 
-    differences
+    Ok(differences)
 }
 
 #[derive(Default)]
@@ -339,14 +374,13 @@ struct CaseGroup {
 fn compare_case_entries(
     left: Vec<Entry>,
     right: Vec<Entry>,
-    left_root: &Path,
-    right_root: &Path,
-    options: &CompareOptions,
     matching: CaseMatching,
+    context: &CompareContext<'_>,
     issues: &mut Vec<ComparisonIssue>,
-) -> Vec<Diff> {
+) -> Result<Vec<Diff>, Error> {
     let mut groups = BTreeMap::<CaseKey, CaseGroup>::new();
     for entry in left {
+        check_cancellation(context.cancellation)?;
         groups
             .entry(CaseKey::new(&entry.path))
             .or_default()
@@ -354,6 +388,7 @@ fn compare_case_entries(
             .push(entry);
     }
     for entry in right {
+        check_cancellation(context.cancellation)?;
         groups
             .entry(CaseKey::new(&entry.path))
             .or_default()
@@ -363,6 +398,7 @@ fn compare_case_entries(
 
     let mut differences = Vec::with_capacity(groups.len());
     for (_, mut group) in groups {
+        check_cancellation(context.cancellation)?;
         group.left.sort_by(|left, right| left.path.cmp(&right.path));
         group
             .right
@@ -388,7 +424,7 @@ fn compare_case_entries(
             (1, 1) => {
                 let left = group.left.pop().expect("one left entry must exist");
                 let right = group.right.pop().expect("one right entry must exist");
-                compare_paired(left, left_root, right, right_root, options, issues)
+                compare_paired(left, right, context, issues)?
             }
             _ => Diff::StructuralConflict {
                 left: group.left,
@@ -400,30 +436,50 @@ fn compare_case_entries(
     }
 
     differences.sort_by(|left, right| left.path().cmp(right.path()));
-    differences
+    Ok(differences)
 }
 
 fn compare_paired(
     mut left: Entry,
-    left_root: &Path,
     mut right: Entry,
-    right_root: &Path,
-    options: &CompareOptions,
+    context: &CompareContext<'_>,
     issues: &mut Vec<ComparisonIssue>,
-) -> Diff {
-    if options.hash && left.kind == EntryKind::File && right.kind == EntryKind::File {
-        hash_entry(left_root, &mut left, ScanSide::Left, issues);
-        hash_entry(right_root, &mut right, ScanSide::Right, issues);
+) -> Result<Diff, Error> {
+    if context.options.hash && left.kind == EntryKind::File && right.kind == EntryKind::File {
+        hash_entry(
+            context.left_root,
+            &mut left,
+            ScanSide::Left,
+            issues,
+            context.cancellation,
+        )?;
+        hash_entry(
+            context.right_root,
+            &mut right,
+            ScanSide::Right,
+            issues,
+            context.cancellation,
+        )?;
     }
 
-    compare_pair(left, right, options)
+    Ok(compare_pair(left, right, context.options))
 }
 
-fn hash_entry(root: &Path, entry: &mut Entry, side: ScanSide, issues: &mut Vec<ComparisonIssue>) {
+fn hash_entry(
+    root: &Path,
+    entry: &mut Entry,
+    side: ScanSide,
+    issues: &mut Vec<ComparisonIssue>,
+    cancellation: Option<&ScanCancellation>,
+) -> Result<(), Error> {
     let path = root.join(entry.path.as_path());
 
-    match hash_file(&path) {
-        Ok(hash) => entry.content_hash = Some(hash),
+    match hash_file(&path, cancellation) {
+        Ok(hash) => {
+            entry.content_hash = Some(hash);
+            Ok(())
+        }
+        Err(Error::ComparisonCancelled) => Err(Error::ComparisonCancelled),
         Err(error) => {
             entry.content_hash = None;
             issues.push(ComparisonIssue {
@@ -435,16 +491,18 @@ fn hash_entry(root: &Path, entry: &mut Entry, side: ScanSide, issues: &mut Vec<C
                     format!("BLAKE3 hashing failed: {error}"),
                 ),
             });
+            Ok(())
         }
     }
 }
 
-fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
+fn hash_file(path: &Path, cancellation: Option<&ScanCancellation>) -> Result<blake3::Hash, Error> {
     if !fs::symlink_metadata(path)?.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "entry is no longer a regular file",
-        ));
+        )
+        .into());
     }
 
     let mut file = File::open(path)?;
@@ -452,13 +510,14 @@ fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
     let mut buffer = [0_u8; 64 * 1024];
 
     loop {
+        check_cancellation(cancellation)?;
         match file.read(&mut buffer) {
             Ok(0) => return Ok(hasher.finalize()),
             Ok(read) => {
                 hasher.update(&buffer[..read]);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
 }

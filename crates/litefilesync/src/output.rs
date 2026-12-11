@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 
 use litefilesync_core::{
-    Comparison, ConflictReason, Diff, Entry, IssueSeverity, RelativePath, ScanIssueKind, ScanSide,
-    StructuralConflictReason,
+    Action, ActionStatus, Comparison, ConflictReason, DeletionPolicy, Diff, Entry, ExecuteReport,
+    IssueSeverity, Mode, Plan, RelativePath, ScanIssueKind, ScanSide, StructuralConflictReason,
 };
 
 pub fn write_comparison(writer: &mut impl Write, comparison: &Comparison) -> io::Result<usize> {
@@ -39,6 +39,173 @@ pub fn write_comparison(writer: &mut impl Write, comparison: &Comparison) -> io:
         comparison.issues.len()
     )?;
     Ok(differences)
+}
+
+/// Writes every requested action, unresolved conflict and all cached plan totals.
+pub fn write_plan(writer: &mut impl Write, plan: &Plan) -> io::Result<()> {
+    writeln!(
+        writer,
+        "PLAN mode={} deletion_policy={}",
+        mode_name(plan.mode()),
+        deletion_policy_name(plan.safety_policy().deletion_policy())
+    )?;
+    for item in plan.items() {
+        let difference = plan
+            .difference(item.diff_id())
+            .expect("validated plan difference");
+        match item.action() {
+            Action::CopyToRight => {
+                let label = if difference.right().is_some() {
+                    "REPLACE_ON_RIGHT"
+                } else {
+                    "COPY_TO_RIGHT"
+                };
+                write_pair(
+                    writer,
+                    label,
+                    difference.left().expect("copy source"),
+                    difference
+                        .right()
+                        .unwrap_or_else(|| difference.left().expect("copy source")),
+                )?;
+            }
+            Action::CopyToLeft => {
+                let label = if difference.left().is_some() {
+                    "REPLACE_ON_LEFT"
+                } else {
+                    "COPY_TO_LEFT"
+                };
+                write_pair(
+                    writer,
+                    label,
+                    difference
+                        .left()
+                        .unwrap_or_else(|| difference.right().expect("copy source")),
+                    difference.right().expect("copy source"),
+                )?;
+            }
+            Action::DeleteLeft => writeln!(
+                writer,
+                "DELETE_LEFT {}",
+                path_text(&difference.left().expect("deletion target").path)
+            )?,
+            Action::DeleteRight => writeln!(
+                writer,
+                "DELETE_RIGHT {}",
+                path_text(&difference.right().expect("deletion target").path)
+            )?,
+            Action::Skip
+                if matches!(
+                    difference,
+                    Diff::Conflict { .. } | Diff::StructuralConflict { .. }
+                ) =>
+            {
+                write_difference(writer, difference)?;
+            }
+            Action::Skip => {}
+        }
+    }
+
+    let summary = plan.summary();
+    writeln!(
+        writer,
+        "SUMMARY copy_to_left={} copy_to_left_bytes={} copy_to_right={} copy_to_right_bytes={}",
+        summary.copy_to_left.count,
+        summary.copy_to_left.bytes,
+        summary.copy_to_right.count,
+        summary.copy_to_right.bytes
+    )?;
+    writeln!(
+        writer,
+        "SUMMARY replace_on_left={} replace_on_left_source_bytes={} replace_on_left_destination_bytes={} replace_on_right={} replace_on_right_source_bytes={} replace_on_right_destination_bytes={}",
+        summary.replace_on_left.count,
+        summary.replace_on_left.source_bytes,
+        summary.replace_on_left.destination_bytes,
+        summary.replace_on_right.count,
+        summary.replace_on_right.source_bytes,
+        summary.replace_on_right.destination_bytes
+    )?;
+    writeln!(
+        writer,
+        "SUMMARY delete_left={} delete_left_bytes={} delete_right={} delete_right_bytes={}",
+        summary.delete_left.count,
+        summary.delete_left.bytes,
+        summary.delete_right.count,
+        summary.delete_right.bytes
+    )?;
+    writeln!(
+        writer,
+        "SUMMARY conflicts={} structural_conflicts={} skip_left_only={} skip_right_only={} skip_paired={} overrides={}",
+        summary.conflicts,
+        summary.structural_conflicts,
+        summary.skips.left_only,
+        summary.skips.right_only,
+        summary.skips.paired,
+        summary.overrides
+    )
+}
+
+/// Writes action failures and totals after execution.
+pub fn write_execution(
+    writer: &mut impl Write,
+    plan: &Plan,
+    report: &ExecuteReport,
+) -> io::Result<()> {
+    for result in report.results() {
+        if result.action == Action::Skip || result.status == ActionStatus::Completed {
+            continue;
+        }
+        let item = plan.item(result.item).expect("execution result plan item");
+        let difference = plan
+            .difference(item.diff_id())
+            .expect("execution result difference");
+        write!(
+            writer,
+            "{} {:?} {}",
+            execution_status_name(result.status),
+            result.action,
+            path_text(difference.path())
+        )?;
+        if let Some(error) = &result.error {
+            write!(writer, ": {error}")?;
+            if error.severe {
+                write!(
+                    writer,
+                    " [SEVERE: old data remains at the reported protected location]"
+                )?;
+            }
+        }
+        writeln!(writer)?;
+    }
+    writeln!(
+        writer,
+        "EXECUTION completed={} skipped={} cancelled={} failed={} copied_bytes={}",
+        report.completed, report.skipped, report.cancelled, report.failed, report.copied_bytes
+    )
+}
+
+fn execution_status_name(status: ActionStatus) -> &'static str {
+    match status {
+        ActionStatus::Completed => "COMPLETED",
+        ActionStatus::Skipped => "SKIPPED",
+        ActionStatus::Cancelled => "CANCELLED",
+        ActionStatus::Failed => "FAILED",
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Mirror => "mirror",
+        Mode::Update => "update",
+    }
+}
+
+fn deletion_policy_name(policy: DeletionPolicy) -> &'static str {
+    match policy {
+        DeletionPolicy::Versioning => "versioning",
+        DeletionPolicy::Trash => "trash",
+        DeletionPolicy::Permanent => "permanent",
+    }
 }
 
 fn write_difference(writer: &mut impl Write, difference: &Diff) -> io::Result<()> {

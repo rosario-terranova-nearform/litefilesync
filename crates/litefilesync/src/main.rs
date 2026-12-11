@@ -1,5 +1,8 @@
+mod cancel;
 mod cli;
 mod output;
+mod sync;
+mod tui;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -7,24 +10,31 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
-use litefilesync_core::{compare_with_options, scan, validate_roots, CompareOptions};
+use litefilesync_core::{
+    compare_with_options_cancellable, scan_with_options, validate_roots, CompareOptions,
+    ScanOptions,
+};
 
 use crate::cli::{Cli, Commands, CompareArgs};
 
 const EXIT_NO_DIFFERENCES: u8 = 0;
 const EXIT_DIFFERENCES: u8 = 1;
 const EXIT_SCAN_OR_COMPARE_FAILURE: u8 = 3;
-const EXIT_INTERRUPTED: i32 = 130;
+const EXIT_INTERRUPTED: u8 = 130;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    if let Err(error) = ctrlc::set_handler(|| std::process::exit(EXIT_INTERRUPTED)) {
+    if let Err(error) = cancel::install_handler() {
         eprintln!("litefilesync: failed to install Ctrl-C handler: {error}");
         return ExitCode::from(EXIT_SCAN_OR_COMPARE_FAILURE);
     }
 
-    match run(cli) {
+    let result = run(cli);
+    if cancel::is_interrupted() {
+        return ExitCode::from(EXIT_INTERRUPTED);
+    }
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("litefilesync: {error:#}");
@@ -36,12 +46,12 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> anyhow::Result<u8> {
     match cli.command {
         Some(Commands::Compare(arguments)) => run_compare(&arguments),
+        Some(Commands::Sync(arguments)) => sync::run(&arguments),
         None => {
-            let (Some(_left), Some(_right)) = (cli.left, cli.right) else {
+            let (Some(left), Some(right)) = (cli.left, cli.right) else {
                 unreachable!("clap requires two roots when no subcommand is used")
             };
-            eprintln!("litefilesync: the interactive TUI is not yet available");
-            Ok(EXIT_SCAN_OR_COMPARE_FAILURE)
+            tui::run(left, right, cli.mode.into())
         }
     }
 }
@@ -54,21 +64,29 @@ fn run_compare(arguments: &CompareArgs) -> anyhow::Result<u8> {
             arguments.right.display()
         )
     })?;
-    let left = scan(roots.left()).context("failed to scan the left root")?;
-    let right = scan(roots.right()).context("failed to scan the right root")?;
-    let options = CompareOptions {
-        mtime_tolerance: Duration::from_millis(arguments.mtime_tolerance_ms),
-        hash: arguments.hash,
-        case_sensitivity: arguments.case_sensitivity.into(),
+    let scan_options = ScanOptions {
+        cancellation: cancel::scan_cancellation(),
     };
-    let comparison = compare_with_options(&left, &right, &options);
+    let left = scan_with_options(roots.left(), &scan_options, |_| {})
+        .context("failed to scan the left root")?;
+    let right = scan_with_options(roots.right(), &scan_options, |_| {})
+        .context("failed to scan the right root")?;
+    let options = CompareOptions {
+        mtime_tolerance: Duration::from_millis(arguments.comparison.mtime_tolerance_ms),
+        hash: arguments.comparison.hash,
+        case_sensitivity: arguments.comparison.case_sensitivity.into(),
+    };
+    let comparison =
+        compare_with_options_cancellable(&left, &right, &options, &cancel::scan_cancellation())?;
 
     let differences = comparison
         .differences
         .iter()
         .filter(|difference| !difference.is_equal())
         .count();
-    let exit_code = if comparison.has_structural_issues() {
+    let exit_code = if cancel::is_interrupted() {
+        EXIT_INTERRUPTED
+    } else if comparison.has_structural_issues() {
         EXIT_SCAN_OR_COMPARE_FAILURE
     } else if differences == 0 {
         EXIT_NO_DIFFERENCES

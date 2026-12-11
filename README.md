@@ -6,7 +6,7 @@ Its workflow is inspired by the compare, review and synchronize workflow popular
 
 ## Project status
 
-The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison, case-sensitivity policies and the `compare` CLI command exist. The core also generates mirror and update plans, validates overrides and approval, and provides approval-gated copy, data-protection and deletion primitives. Ordered whole-plan execution, the `sync` command, interactive confirmation and the TUI are not implemented yet. This README describes the intended behavior of version 1, including functionality that is not yet available.
+The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison and case-sensitivity policies exist. The `compare` and `sync` CLI commands are implemented, including dry runs, confirmation and ordered, cancellable execution. The core generates mirror and update plans, validates overrides and approval, and enforces its copy, data-protection and deletion safeguards. A read-only TUI application shell performs scanning, comparison and planning on a background worker; its detailed comparison list, editing and interactive synchronization remain unimplemented. This README describes both implemented behavior and the remaining version 1 plan.
 
 Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
 
@@ -85,7 +85,7 @@ The library contains all filesystem and synchronization logic. It has no depende
 - `case`: read-only case-sensitivity detection and lossless case-matching keys.
 - `compare`: path matching, metadata comparison, hashing and differences.
 - `plan`: automatic actions, validated overrides, derived directory actions, cached summaries and explicit approval.
-- `execute`: approval-gated action primitives, stale checks, streaming copies, protection backends, deletion and cancellation cleanup. Ordered whole-plan execution and progress reporting are planned next.
+- `execute`: approval-gated ordered execution, stale checks, streaming copies, protection backends, deletion, cancellation cleanup, execution reports and coalesced worker progress.
 - `filter`: ordered, explicit gitignore-style rules.
 
 The core uses `thiserror` for structured errors.
@@ -254,7 +254,9 @@ Copies use this sequence:
 
 Directory synchronization is performed where supported and otherwise documented as best effort.
 
-The final rename is atomic. The complete backup-and-replacement sequence is not a single cross-platform atomic transaction. If replacement fails after protecting the old destination, restoration is attempted and restoration failure is reported as severe.
+The final rename is atomic with respect to filesystem visibility. It is not a guarantee of power-loss durability. Temporary file contents are flushed with `sync_all`, but directory flushing and metadata durability remain platform-dependent best effort. A sudden power loss can therefore require filesystem-level recovery even after a successful rename.
+
+The complete backup-and-replacement sequence is not a single cross-platform atomic transaction. If replacement fails after protecting the old destination, restoration is attempted and restoration failure is reported as severe. There is no global rollback.
 
 ### Concurrent changes
 
@@ -331,11 +333,11 @@ litefilesync compare <left> <right> --case sensitive
 
 Output contains every non-equal difference and every scan or comparison issue in stable relative-path order. Paired rows include both actual path spellings. Native non-UTF-8 values, control characters and literal escape prefixes are escaped so distinct names remain distinguishable. A summary reports differences, issues and structural issues. See [Exit codes](#exit-codes) for the complete contract: no differences returns `0`, differences return `1`, `clap` usage errors return `2`, fatal or structural scan/hash failures return `3` (even when differences exist), and Ctrl-C returns `130`.
 
-Special files are reported but never copied or deleted. Internal symlinks are not followed. When automatic case detection is unavailable, ambiguous case-only pairs are conflicts rather than potential copies or deletions. The command is independent of the unfinished synchronization and TUI modules.
+Special files are reported but never copied or deleted. Internal symlinks are not followed. When automatic case detection is unavailable, ambiguous case-only pairs are conflicts rather than potential copies or deletions. The command never constructs a synchronization plan or modifies either tree.
 
-## Planned CLI
+## Synchronization CLI and planned workflows
 
-The following synchronization, profile and interactive workflows are still planned. Supplying two positional roots is recognized as the future TUI entry point, but currently reports that the TUI is unavailable.
+The `sync` command and the read-only TUI entry point are implemented. Profile workflows and detailed interactive synchronization remain planned.
 
 ```sh
 # Open the TUI, using update mode by default
@@ -356,10 +358,14 @@ litefilesync sync <left> <right> --mode mirror --dry-run
 # Run update synchronization with interactive confirmation
 litefilesync sync <left> <right> --mode update
 
-# Preauthorize a plan for scripts or cron
+# Preauthorize a protected plan for scripts or cron
 litefilesync sync <left> <right> --mode mirror --yes
 
-# Load roots and options from a profile
+# Permanently delete without backups, requiring both explicit options
+litefilesync sync <left> <right> --mode mirror --yes \
+  --permanent-deletion --confirm-permanent-deletion DELETE
+
+# Load roots and options from a profile (planned)
 litefilesync --profile work
 litefilesync compare --profile work
 litefilesync sync --profile work --yes
@@ -369,9 +375,11 @@ litefilesync profile save ...
 litefilesync profile save ... --force
 ```
 
-For positional roots, `sync --mode` is required. A profile supplies the mode when roots are loaded from that profile. Combining `--profile` with positional roots is rejected.
+For positional roots, `sync --mode` is required. A profile will supply the mode when profile loading is implemented. Combining `--profile` with positional roots will be rejected.
 
-Other planned options cover hash comparison, mtime tolerance, case sensitivity, deletion policy, per-root versioning paths and filters. The authoritative syntax will be the implemented `clap` help output.
+The implemented `sync` options include `--hash`, `--mtime-tolerance-ms`, `--case`, `--deletion-policy versioning|trash`, `--left-versioning-path` and `--right-versioning-path`. Versioning paths must be absolute. The default deletion policy is versioning. The implemented `clap` help output is the authoritative option reference. Filters and profiles remain planned.
+
+Without `--dry-run` or `--yes`, confirmation requires an interactive stdin and stderr. Empty or unrecognized answers decline. Noninteractive execution without `--yes` exits with code `5` before approval or filesystem changes. Permanent deletion uses the separate `--permanent-deletion` opt-in. Interactive use additionally prompts for the exact token `DELETE`; noninteractive use requires `--confirm-permanent-deletion DELETE` even when `--yes` is present. Permanent deletion cannot be stored in a profile.
 
 ### CLI output
 
@@ -380,9 +388,11 @@ Other planned options cover hash comparison, mtime tolerance, case sensitivity, 
 - Intentional mode-based skips are counted but not printed individually by default.
 - JSON output is not included in version 1.
 
-## Planned TUI
+## TUI shell and planned interface
 
-The main screen has left and right panels with a central action column. Rows represent the sorted union of relative paths. Rendering is virtualized.
+The current TUI is a read-only application shell. It starts scanning, cancellable comparison and unapproved planning on a background worker, displays coalesced progress and a result summary, and uses `q` for controlled cancellation and exit. Terminal state is restored on normal exit and application errors. The plan is not executed by this shell.
+
+The following detailed interface remains planned. The main screen will have left and right panels with a central action column. Rows will represent the sorted union of relative paths, with virtualized rendering.
 
 | Key | Action |
 |---|---|

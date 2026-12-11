@@ -10,8 +10,8 @@ pub mod scan;
 
 pub use case::{detect_case_sensitivity, CaseSensitivity, CaseSensitivityCapability};
 pub use compare::{
-    compare, compare_with_options, CompareOptions, Comparison, ComparisonIssue, ConflictReason,
-    Diff, ScanSide, StructuralConflictReason,
+    compare, compare_with_options, compare_with_options_cancellable, CompareOptions, Comparison,
+    ComparisonIssue, ConflictReason, Diff, ScanSide, StructuralConflictReason,
 };
 pub use entry::{
     Entry, EntryKind, IssueSeverity, PortablePermissions, RelativePath, RelativePathError, Scan,
@@ -19,8 +19,9 @@ pub use entry::{
 };
 pub use error::Error;
 pub use execute::{
-    ActionError, ActionErrorKind, ActionExecutor, ActionResult, ActionStatus, ExecuteError,
-    ExecutionCancellation,
+    execute, execute_with_cancellation, execute_with_progress, ActionError, ActionErrorKind,
+    ActionExecutor, ActionResult, ActionStatus, ExecuteError, ExecuteReport, ExecutionCancellation,
+    ExecutionEvent, ExecutionPhase, ExecutionProgress, ExecutionWorker,
 };
 pub use plan::{
     automatic_action, Action, ActionOrigin, ApprovedPlan, CountBytes, DeletionPolicy, DiffId, Mode,
