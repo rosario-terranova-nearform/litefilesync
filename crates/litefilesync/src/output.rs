@@ -451,8 +451,18 @@ mod tests {
         write_plan(&mut output, &plan).unwrap();
 
         let output = String::from_utf8(output).unwrap();
-        assert!(output.contains("COPY_TO_RIGHT left=Dir/new right=dir/new"));
-        assert!(output.contains("COPY_TO_LEFT left=Dir/existing right=dir/existing"));
+        let copy_right = format!(
+            "COPY_TO_RIGHT left={} right={}",
+            native_path_text(Path::new("Dir/new")),
+            native_path_text(Path::new("dir/new"))
+        );
+        let copy_left = format!(
+            "COPY_TO_LEFT left={} right={}",
+            native_path_text(Path::new("Dir/existing")),
+            native_path_text(Path::new("dir/existing"))
+        );
+        assert!(output.contains(&copy_right), "output: {output}");
+        assert!(output.contains(&copy_left), "output: {output}");
     }
 
     #[cfg(unix)]
