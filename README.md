@@ -186,7 +186,7 @@ The path policy can be `auto`, `sensitive` or `insensitive`.
 - Case-only spelling differences are not treated as renames.
 - Unicode normalization is not applied implicitly.
 
-The left and right entries retain their own path spellings. A copy toward an existing case-insensitive match uses the actual destination spelling.
+The left and right entries retain their own path spellings. A copy toward an existing case-insensitive match uses the actual destination spelling, including the spelling of paired ancestor directories. Copies and deletions beneath a directory with an unresolved structural case conflict are skipped.
 
 ## Synchronization modes
 

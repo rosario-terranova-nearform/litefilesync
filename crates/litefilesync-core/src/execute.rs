@@ -5,6 +5,7 @@
 //! is sequential, reports independent action failures and never attempts a
 //! global rollback.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -73,6 +74,7 @@ pub enum ActionErrorKind {
     DirectoryNotEmpty,
     UnsupportedSpecialFile,
     ParentFailed,
+    StructuralConflict,
     Io,
     Protection,
     Restoration,
@@ -88,6 +90,7 @@ impl ActionErrorKind {
                 | Self::DirectoryNotEmpty
                 | Self::UnsupportedSpecialFile
                 | Self::ParentFailed
+                | Self::StructuralConflict
         )
     }
 }
@@ -224,6 +227,157 @@ pub enum ExecuteError {
     InvalidVersioningRoot { root: PathBuf },
 }
 
+/// Case-associated directories and structurally blocked subtrees from one plan.
+/// Paths are borrowed from the immutable approved snapshots.
+struct ExecutionIndex<'a> {
+    left_to_right: HashMap<&'a Path, &'a Path>,
+    right_to_left: HashMap<&'a Path, &'a Path>,
+    left_structural_directories: HashSet<&'a Path>,
+    right_structural_directories: HashSet<&'a Path>,
+}
+
+impl<'a> ExecutionIndex<'a> {
+    fn new(plan: &'a ApprovedPlan) -> Self {
+        let mut index = Self {
+            left_to_right: HashMap::new(),
+            right_to_left: HashMap::new(),
+            left_structural_directories: HashSet::new(),
+            right_structural_directories: HashSet::new(),
+        };
+        for difference in &plan.comparison().differences {
+            if let Diff::StructuralConflict { left, right, .. } = difference {
+                for entry in left {
+                    if entry.kind == EntryKind::Directory {
+                        index
+                            .left_structural_directories
+                            .insert(entry.path.as_path());
+                    }
+                }
+                for entry in right {
+                    if entry.kind == EntryKind::Directory {
+                        index
+                            .right_structural_directories
+                            .insert(entry.path.as_path());
+                    }
+                }
+                continue;
+            }
+
+            if let (Some(left), Some(right)) = (difference.left(), difference.right()) {
+                if left.kind == EntryKind::Directory && right.kind == EntryKind::Directory {
+                    index
+                        .left_to_right
+                        .insert(left.path.as_path(), right.path.as_path());
+                    index
+                        .right_to_left
+                        .insert(right.path.as_path(), left.path.as_path());
+                }
+            }
+        }
+        index
+    }
+
+    fn copy_destination(&self, difference: &Diff, action: Action) -> PathBuf {
+        match action {
+            Action::CopyToRight => Self::resolve_destination(
+                difference.left().expect("validated copy source"),
+                difference.right(),
+                &self.left_to_right,
+            ),
+            Action::CopyToLeft => Self::resolve_destination(
+                difference.right().expect("validated copy source"),
+                difference.left(),
+                &self.right_to_left,
+            ),
+            _ => unreachable!("destination resolution requires a copy action"),
+        }
+    }
+
+    fn resolve_destination(
+        source: &Entry,
+        destination: Option<&Entry>,
+        directory_associations: &HashMap<&Path, &Path>,
+    ) -> PathBuf {
+        if let Some(destination) = destination {
+            return destination.path.as_path().to_path_buf();
+        }
+
+        let source_path = source.path.as_path();
+        for ancestor in source_path.ancestors().skip(1) {
+            if let Some(destination_ancestor) = directory_associations.get(ancestor) {
+                let suffix = source_path
+                    .strip_prefix(ancestor)
+                    .expect("a path ancestor is always a prefix");
+                return destination_ancestor.join(suffix);
+            }
+        }
+        source_path.to_path_buf()
+    }
+
+    fn validate_copy(
+        &self,
+        difference: &Diff,
+        action: Action,
+        destination: &Path,
+        left_root: &Path,
+        right_root: &Path,
+    ) -> Result<(), ActionError> {
+        let (source, source_side, destination_side) = match action {
+            Action::CopyToRight => (
+                difference.left().expect("validated copy source"),
+                ScanSide::Left,
+                ScanSide::Right,
+            ),
+            Action::CopyToLeft => (
+                difference.right().expect("validated copy source"),
+                ScanSide::Right,
+                ScanSide::Left,
+            ),
+            _ => unreachable!("structural validation requires a copy action"),
+        };
+        self.validate_path(source.path.as_path(), source_side, left_root, right_root)?;
+        self.validate_path(destination, destination_side, left_root, right_root)
+    }
+
+    fn validate_delete(
+        &self,
+        target: &Entry,
+        side: ScanSide,
+        left_root: &Path,
+        right_root: &Path,
+    ) -> Result<(), ActionError> {
+        self.validate_path(target.path.as_path(), side, left_root, right_root)
+    }
+
+    fn validate_path(
+        &self,
+        path: &Path,
+        side: ScanSide,
+        left_root: &Path,
+        right_root: &Path,
+    ) -> Result<(), ActionError> {
+        let blocked = match side {
+            ScanSide::Left => &self.left_structural_directories,
+            ScanSide::Right => &self.right_structural_directories,
+        };
+        if let Some(conflict) = path
+            .ancestors()
+            .find(|ancestor| blocked.contains(*ancestor))
+        {
+            let root = match side {
+                ScanSide::Left => left_root,
+                ScanSide::Right => right_root,
+            };
+            return Err(ActionError::new(
+                ActionErrorKind::StructuralConflict,
+                root.join(conflict),
+                "operation is inside a directory with an unresolved structural case conflict",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Executes individual actions from an approved plan.
 ///
 /// Most callers should use [`execute`] or [`ExecutionWorker`] for deterministic
@@ -233,6 +387,7 @@ pub struct ActionExecutor<'a> {
     plan: &'a ApprovedPlan,
     left_root: PathBuf,
     right_root: PathBuf,
+    index: ExecutionIndex<'a>,
     protection: Protection,
     cancellation: ExecutionCancellation,
 }
@@ -249,10 +404,12 @@ impl<'a> ActionExecutor<'a> {
         let left_root = checked_root(&plan.comparison().left_root)?;
         let right_root = checked_root(&plan.comparison().right_root)?;
         let protection = Protection::new(&left_root, &right_root, plan.safety_policy())?;
+        let index = ExecutionIndex::new(plan);
         Ok(Self {
             plan,
             left_root,
             right_root,
+            index,
             protection,
             cancellation,
         })
@@ -260,6 +417,15 @@ impl<'a> ActionExecutor<'a> {
 
     pub fn cancellation(&self) -> ExecutionCancellation {
         self.cancellation.clone()
+    }
+
+    fn copy_destination(&self, difference: &Diff, action: Action) -> Option<(ScanSide, PathBuf)> {
+        let side = match action {
+            Action::CopyToRight => ScanSide::Right,
+            Action::CopyToLeft => ScanSide::Left,
+            _ => return None,
+        };
+        Some((side, self.index.copy_destination(difference, action)))
     }
 
     /// Executes one action without changing any other plan row.
@@ -305,19 +471,44 @@ impl<'a> ActionExecutor<'a> {
 
         let result = match action {
             Action::CopyToRight | Action::CopyToLeft => {
-                let operation =
-                    CopyOperation::new(&self.left_root, &self.right_root, &difference, action);
-                copy_entry(
-                    operation,
-                    &self.cancellation,
-                    &mut self.protection,
-                    Some(observer),
-                )
+                let destination_relative = self.index.copy_destination(&difference, action);
+                self.index
+                    .validate_copy(
+                        &difference,
+                        action,
+                        &destination_relative,
+                        &self.left_root,
+                        &self.right_root,
+                    )
+                    .and_then(|()| {
+                        let operation = CopyOperation::new(
+                            &self.left_root,
+                            &self.right_root,
+                            &difference,
+                            action,
+                            destination_relative,
+                        );
+                        copy_entry(
+                            operation,
+                            &self.cancellation,
+                            &mut self.protection,
+                            Some(observer),
+                        )
+                    })
             }
             Action::DeleteLeft | Action::DeleteRight => {
                 let operation =
                     DeleteOperation::new(&self.left_root, &self.right_root, &difference, action);
-                delete_entry(operation, &self.cancellation, &mut self.protection)
+                self.index
+                    .validate_delete(
+                        &operation.target,
+                        operation.side,
+                        &self.left_root,
+                        &self.right_root,
+                    )
+                    .and_then(|()| {
+                        delete_entry(operation, &self.cancellation, &mut self.protection)
+                    })
             }
             Action::Skip => unreachable!("skip returned above"),
         };
@@ -367,10 +558,17 @@ struct CopyOperation {
     source: Entry,
     destination: Option<Entry>,
     destination_side: ScanSide,
+    destination_relative: PathBuf,
 }
 
 impl CopyOperation {
-    fn new(left_root: &Path, right_root: &Path, difference: &Diff, action: Action) -> Self {
+    fn new(
+        left_root: &Path,
+        right_root: &Path,
+        difference: &Diff,
+        action: Action,
+        destination_relative: PathBuf,
+    ) -> Self {
         match action {
             Action::CopyToRight => Self {
                 source_root: left_root.to_path_buf(),
@@ -378,6 +576,7 @@ impl CopyOperation {
                 source: difference.left().expect("validated copy source").clone(),
                 destination: difference.right().cloned(),
                 destination_side: ScanSide::Right,
+                destination_relative,
             },
             Action::CopyToLeft => Self {
                 source_root: right_root.to_path_buf(),
@@ -385,6 +584,7 @@ impl CopyOperation {
                 source: difference.right().expect("validated copy source").clone(),
                 destination: difference.left().cloned(),
                 destination_side: ScanSide::Left,
+                destination_relative,
             },
             _ => unreachable!("copy operation requires a copy action"),
         }
@@ -611,13 +811,8 @@ fn copy_entry(
     observer: Option<&mut dyn FnMut(u64)>,
 ) -> Result<OperationOutcome, ActionError> {
     let source_path = operation.source_root.join(operation.source.path.as_path());
-    let destination_relative = operation
-        .destination
-        .as_ref()
-        .map_or(&operation.source.path, |destination| &destination.path);
-    let destination_path = operation
-        .destination_root
-        .join(destination_relative.as_path());
+    let destination_relative = &operation.destination_relative;
+    let destination_path = operation.destination_root.join(destination_relative);
 
     validate_existing(&source_path, &operation.source, true)?;
     validate_destination(&destination_path, operation.destination.as_ref())?;
@@ -1419,8 +1614,8 @@ fn create_staging_directory(parent: &Path) -> Result<PathBuf, ActionError> {
     ))
 }
 
-fn ensure_parent_directories(root: &Path, relative: &RelativePath) -> Result<(), ActionError> {
-    let Some(parent) = relative.as_path().parent() else {
+fn ensure_parent_directories(root: &Path, relative: &Path) -> Result<(), ActionError> {
+    let Some(parent) = relative.parent() else {
         return Ok(());
     };
     let mut current = root.to_path_buf();
@@ -1626,6 +1821,97 @@ mod tests {
             right_run: None,
             run_name: String::from("test-run"),
         }
+    }
+
+    fn snapshot_entry(path: &str, kind: EntryKind) -> Entry {
+        Entry {
+            path: RelativePath::new(path).unwrap(),
+            kind,
+            size: 0,
+            mtime: None,
+            symlink_target: None,
+            content_hash: None,
+            permissions: PortablePermissions::default(),
+        }
+    }
+
+    #[test]
+    fn execution_index_resolves_ancestors_and_blocks_structural_descendants() {
+        let comparison = crate::Comparison {
+            left_root: PathBuf::from("left"),
+            right_root: PathBuf::from("right"),
+            options: crate::CompareOptions::default(),
+            differences: vec![
+                Diff::Equal {
+                    left: snapshot_entry("Dir", EntryKind::Directory),
+                    right: snapshot_entry("dir", EntryKind::Directory),
+                },
+                Diff::LeftOnly {
+                    left: snapshot_entry("Dir/new", EntryKind::File),
+                },
+                Diff::RightOnly {
+                    right: snapshot_entry("dir/existing", EntryKind::File),
+                },
+            ],
+            issues: Vec::new(),
+        };
+        let plan = crate::Plan::automatic(comparison, crate::Mode::Mirror, Default::default())
+            .unwrap()
+            .approve()
+            .unwrap();
+        let index = ExecutionIndex::new(&plan);
+        assert_eq!(
+            index.copy_destination(&plan.comparison().differences[1], Action::CopyToRight),
+            PathBuf::from("dir/new")
+        );
+        assert_eq!(
+            index.copy_destination(&plan.comparison().differences[2], Action::CopyToLeft),
+            PathBuf::from("Dir/existing")
+        );
+
+        let comparison = crate::Comparison {
+            left_root: PathBuf::from("left"),
+            right_root: PathBuf::from("right"),
+            options: crate::CompareOptions::default(),
+            differences: vec![
+                Diff::StructuralConflict {
+                    left: vec![snapshot_entry("Dir", EntryKind::Directory)],
+                    right: vec![snapshot_entry("dir", EntryKind::Directory)],
+                    reason: crate::StructuralConflictReason::AmbiguousCase,
+                },
+                Diff::LeftOnly {
+                    left: snapshot_entry("Dir/new", EntryKind::File),
+                },
+                Diff::RightOnly {
+                    right: snapshot_entry("dir/old", EntryKind::File),
+                },
+            ],
+            issues: Vec::new(),
+        };
+        let plan = crate::Plan::automatic(comparison, crate::Mode::Mirror, Default::default())
+            .unwrap()
+            .approve()
+            .unwrap();
+        let index = ExecutionIndex::new(&plan);
+        let copy_error = index
+            .validate_copy(
+                &plan.comparison().differences[1],
+                Action::CopyToRight,
+                Path::new("Dir/new"),
+                Path::new("left"),
+                Path::new("right"),
+            )
+            .unwrap_err();
+        assert_eq!(copy_error.kind, ActionErrorKind::StructuralConflict);
+        let delete_error = index
+            .validate_delete(
+                plan.comparison().differences[2].right().unwrap(),
+                ScanSide::Right,
+                Path::new("left"),
+                Path::new("right"),
+            )
+            .unwrap_err();
+        assert_eq!(delete_error.kind, ActionErrorKind::StructuralConflict);
     }
 
     #[test]

@@ -164,7 +164,7 @@ fn run_with_confirmation(
         let permanent_confirmation = match &arguments.confirm_permanent_deletion {
             Some(value) => value.clone(),
             None if confirmation.is_interactive() => match confirmation.confirm_permanent() {
-                Ok(value) => value,
+                Ok(value) => value.trim_end_matches(&['\r', '\n'][..]).to_owned(),
                 Err(error) => {
                     eprintln!(
                         "litefilesync: permanent-deletion confirmation failed without modifying either root: {error}"
@@ -177,9 +177,7 @@ fn run_with_confirmation(
                 return Ok(EXIT_CONFIRMATION_DECLINED);
             }
         };
-        let token = match PermanentDeletionApproval::new(
-            permanent_confirmation.trim_end_matches(&['\r', '\n'][..]),
-        ) {
+        let token = match PermanentDeletionApproval::new(&permanent_confirmation) {
             Ok(token) => token,
             Err(_) => {
                 eprintln!("litefilesync: permanent deletion was not confirmed with the exact DELETE token");

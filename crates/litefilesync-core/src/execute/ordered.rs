@@ -273,7 +273,7 @@ where
         self.progress.current_path = Some(difference.path().clone());
         (self.report_progress)(self.progress.clone());
 
-        let destination = copy_destination(difference, item.action());
+        let destination = self.executor.copy_destination(difference, item.action());
         let dependency_failure = if self.cancellation.is_cancelled() {
             None
         } else {
@@ -344,30 +344,6 @@ struct BlockedParent {
     side: ScanSide,
     path: PathBuf,
     reason: String,
-}
-
-fn copy_destination(difference: &crate::Diff, action: Action) -> Option<(ScanSide, PathBuf)> {
-    match action {
-        Action::CopyToRight => Some((
-            ScanSide::Right,
-            difference
-                .right()
-                .unwrap_or_else(|| difference.left().expect("copy source exists"))
-                .path
-                .as_path()
-                .to_path_buf(),
-        )),
-        Action::CopyToLeft => Some((
-            ScanSide::Left,
-            difference
-                .left()
-                .unwrap_or_else(|| difference.right().expect("copy source exists"))
-                .path
-                .as_path()
-                .to_path_buf(),
-        )),
-        _ => None,
-    }
 }
 
 fn action_order(

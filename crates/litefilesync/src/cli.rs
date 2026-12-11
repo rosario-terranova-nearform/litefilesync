@@ -21,7 +21,7 @@ pub struct Cli {
     #[arg(value_name = "RIGHT")]
     pub right: Option<PathBuf>,
     /// Initial synchronization mode for the interactive TUI.
-    #[arg(long, value_enum, default_value_t = ModeValue::Update)]
+    #[arg(long, value_enum, default_value_t = ModeValue::Update, requires = "left")]
     pub mode: ModeValue,
 }
 
@@ -169,6 +169,17 @@ mod tests {
         ])
         .err()
         .unwrap();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
+    fn top_level_mode_without_roots_is_a_usage_error() {
+        let error = Cli::try_parse_from(["litefilesync", "--mode", "mirror"])
+            .err()
+            .unwrap();
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument

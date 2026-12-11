@@ -4,8 +4,9 @@ use std::time::SystemTime;
 
 use filetime::FileTime;
 use litefilesync_core::{
-    compare, execute, execute_with_progress, scan, ActionErrorKind, ActionStatus, ApprovedPlan,
-    ExecutionCancellation, ExecutionEvent, ExecutionPhase, ExecutionWorker, Mode, Plan,
+    compare_with_options, execute, execute_with_progress, scan, Action, ActionErrorKind,
+    ActionStatus, ApprovedPlan, CaseSensitivity, CompareOptions, ExecutionCancellation,
+    ExecutionEvent, ExecutionPhase, ExecutionWorker, Mode, Plan,
 };
 use tempfile::TempDir;
 
@@ -31,11 +32,28 @@ fn roots() -> Roots {
 }
 
 fn approved(left: &Path, right: &Path, mode: Mode) -> ApprovedPlan {
-    let comparison = compare(&scan(left).unwrap(), &scan(right).unwrap());
+    approved_with_options(left, right, mode, CompareOptions::default())
+}
+
+fn approved_with_options(
+    left: &Path,
+    right: &Path,
+    mode: Mode,
+    options: CompareOptions,
+) -> ApprovedPlan {
+    let comparison = compare_with_options(&scan(left).unwrap(), &scan(right).unwrap(), &options);
     Plan::automatic(comparison, mode, Default::default())
         .unwrap()
         .approve()
         .unwrap()
+}
+
+fn filesystem_is_case_sensitive(root: &Path) -> bool {
+    let probe = root.join(".litefilesync-case-probe");
+    fs::write(&probe, b"probe").unwrap();
+    let sensitive = !root.join(".LITEFILESYNC-CASE-PROBE").exists();
+    fs::remove_file(probe).unwrap();
+    sensitive
 }
 
 fn result_for<'a>(
@@ -233,6 +251,99 @@ fn failed_parent_creation_skips_only_its_descendants() {
         fs::read(roots.right.join("independent/child")).unwrap(),
         b"independent"
     );
+}
+
+#[test]
+fn copies_reuse_actual_destination_ancestor_spelling_in_both_directions() {
+    let roots = roots();
+    if !filesystem_is_case_sensitive(&roots.temporary) {
+        eprintln!("skipping case-spelling execution test on a case-insensitive filesystem");
+        return;
+    }
+    fs::create_dir(roots.left.join("Dir")).unwrap();
+    fs::create_dir(roots.right.join("dir")).unwrap();
+    fs::write(roots.left.join("Dir/new"), b"new").unwrap();
+    fs::write(roots.right.join("dir/existing"), b"existing").unwrap();
+    let comparison = compare_with_options(
+        &scan(&roots.left).unwrap(),
+        &scan(&roots.right).unwrap(),
+        &CompareOptions {
+            case_sensitivity: CaseSensitivity::Insensitive,
+            ..CompareOptions::default()
+        },
+    );
+    let mut plan = Plan::automatic(comparison, Mode::Mirror, Default::default()).unwrap();
+    let copy_to_left = plan
+        .items()
+        .iter()
+        .find(|item| {
+            plan.difference(item.diff_id()).unwrap().path().as_path() == Path::new("dir/existing")
+        })
+        .unwrap()
+        .id();
+    plan.set_action(copy_to_left, Action::CopyToLeft).unwrap();
+    let plan = plan.approve().unwrap();
+
+    let report = execute(&plan).unwrap();
+
+    assert_eq!(
+        result_for(&plan, &report, "Dir/new").status,
+        ActionStatus::Completed
+    );
+    assert_eq!(
+        result_for(&plan, &report, "dir/existing").status,
+        ActionStatus::Completed
+    );
+    assert_eq!(fs::read(roots.right.join("dir/new")).unwrap(), b"new");
+    assert_eq!(
+        fs::read(roots.left.join("Dir/existing")).unwrap(),
+        b"existing"
+    );
+    assert!(!roots.right.join("Dir").exists());
+    assert!(!roots.left.join("dir").exists());
+}
+
+#[test]
+fn structural_conflict_ancestors_block_descendant_copies_and_deletions() {
+    let roots = roots();
+    fs::create_dir(roots.left.join("Dir")).unwrap();
+    fs::create_dir(roots.right.join("dir")).unwrap();
+    fs::write(roots.left.join("Dir/new"), b"new").unwrap();
+    fs::write(roots.right.join("dir/old"), b"old").unwrap();
+    let comparison = compare_with_options(
+        &scan(&roots.left).unwrap(),
+        &scan(&roots.right).unwrap(),
+        &CompareOptions::default(),
+    );
+    if !comparison
+        .differences
+        .iter()
+        .any(|difference| difference.is_structural_conflict())
+    {
+        eprintln!(
+            "skipping unknown-case execution test because automatic case detection is available"
+        );
+        return;
+    }
+    let plan = Plan::automatic(comparison, Mode::Mirror, Default::default())
+        .unwrap()
+        .approve()
+        .unwrap();
+
+    let report = execute(&plan).unwrap();
+
+    for path in ["Dir/new", "dir/old"] {
+        let result = result_for(&plan, &report, path);
+        assert_eq!(result.status, ActionStatus::Skipped, "{result:?}");
+        assert_eq!(
+            result.error.as_ref().unwrap().kind,
+            ActionErrorKind::StructuralConflict
+        );
+    }
+    assert_eq!(fs::read(roots.left.join("Dir/new")).unwrap(), b"new");
+    assert_eq!(fs::read(roots.right.join("dir/old")).unwrap(), b"old");
+    assert!(!roots.right.join("Dir/new").exists());
+    assert!(!roots.temporary.join("right.litefilesync-backup").exists());
 }
 
 #[test]

@@ -289,6 +289,25 @@ fn permanent_deletion_requires_a_distinct_exact_confirmation() {
     assert_eq!(wrong.status.code(), Some(5), "stderr: {}", stderr(&wrong));
     assert_eq!(fs::read(roots.right.join("delete")).unwrap(), b"user data");
 
+    let trailing_newline = run_sync(
+        &roots,
+        &[
+            "--mode",
+            "mirror",
+            "--yes",
+            "--permanent-deletion",
+            "--confirm-permanent-deletion",
+            "DELETE\n",
+        ],
+    );
+    assert_eq!(
+        trailing_newline.status.code(),
+        Some(5),
+        "stderr: {}",
+        stderr(&trailing_newline)
+    );
+    assert_eq!(fs::read(roots.right.join("delete")).unwrap(), b"user data");
+
     let confirmed = run_sync(
         &roots,
         &[
@@ -308,6 +327,18 @@ fn permanent_deletion_requires_a_distinct_exact_confirmation() {
     );
     assert!(!roots.right.join("delete").exists());
     assert_eq!(fs::read_dir(&roots.temporary).unwrap().count(), 2);
+}
+
+#[test]
+fn top_level_mode_without_roots_is_a_clap_usage_error_not_a_panic() {
+    let output = Command::new(BINARY)
+        .args(["--mode", "mirror"])
+        .output()
+        .expect("failed to run litefilesync");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("Usage"));
+    assert!(!stderr(&output).contains("panicked"));
 }
 
 #[test]
