@@ -1,10 +1,10 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::{Comparison, Diff, Entry, EntryKind};
+use crate::{Comparison, Diff, Entry, EntryKind, ScanSide};
 
 /// A synchronization direction and deletion policy for an automatic plan.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -21,6 +21,147 @@ pub enum Action {
     DeleteLeft,
     DeleteRight,
     Skip,
+}
+
+/// Case-associated directory spellings and structurally blocked subtrees.
+///
+/// The index borrows immutable plan snapshots and is shared by planning, output
+/// and execution so review output identifies the paths that execution will use.
+pub struct PlanAssociations<'a> {
+    left_to_right: HashMap<&'a Path, &'a Path>,
+    right_to_left: HashMap<&'a Path, &'a Path>,
+    left_structural_directories: HashSet<&'a Path>,
+    right_structural_directories: HashSet<&'a Path>,
+}
+
+impl<'a> PlanAssociations<'a> {
+    pub fn new(plan: &'a Plan) -> Self {
+        Self::from_differences(&plan.comparison.differences)
+    }
+
+    pub(crate) fn from_differences(differences: &'a [Diff]) -> Self {
+        let mut associations = Self {
+            left_to_right: HashMap::new(),
+            right_to_left: HashMap::new(),
+            left_structural_directories: HashSet::new(),
+            right_structural_directories: HashSet::new(),
+        };
+        for difference in differences {
+            if let Diff::StructuralConflict { left, right, .. } = difference {
+                for entry in left {
+                    if entry.kind == EntryKind::Directory {
+                        associations
+                            .left_structural_directories
+                            .insert(entry.path.as_path());
+                    }
+                }
+                for entry in right {
+                    if entry.kind == EntryKind::Directory {
+                        associations
+                            .right_structural_directories
+                            .insert(entry.path.as_path());
+                    }
+                }
+                continue;
+            }
+
+            if let (Some(left), Some(right)) = (difference.left(), difference.right()) {
+                if left.kind == EntryKind::Directory && right.kind == EntryKind::Directory {
+                    associations
+                        .left_to_right
+                        .insert(left.path.as_path(), right.path.as_path());
+                    associations
+                        .right_to_left
+                        .insert(right.path.as_path(), left.path.as_path());
+                }
+            }
+        }
+        associations
+    }
+
+    /// Resolves a copy destination using the actual spelling of the nearest
+    /// paired destination ancestor when the leaf itself is absent.
+    pub fn copy_destination(&self, difference: &Diff, action: Action) -> PathBuf {
+        match action {
+            Action::CopyToRight => Self::resolve_destination(
+                difference.left().expect("validated copy source"),
+                difference.right(),
+                &self.left_to_right,
+            ),
+            Action::CopyToLeft => Self::resolve_destination(
+                difference.right().expect("validated copy source"),
+                difference.left(),
+                &self.right_to_left,
+            ),
+            _ => unreachable!("destination resolution requires a copy action"),
+        }
+    }
+
+    fn resolve_destination(
+        source: &Entry,
+        destination: Option<&Entry>,
+        directory_associations: &HashMap<&Path, &Path>,
+    ) -> PathBuf {
+        if let Some(destination) = destination {
+            return destination.path.as_path().to_path_buf();
+        }
+
+        let source_path = source.path.as_path();
+        for ancestor in source_path.ancestors().skip(1) {
+            if let Some(destination_ancestor) = directory_associations.get(ancestor) {
+                let suffix = source_path
+                    .strip_prefix(ancestor)
+                    .expect("a path ancestor is always a prefix");
+                return destination_ancestor.join(suffix);
+            }
+        }
+        source_path.to_path_buf()
+    }
+
+    /// Returns the structural-conflict directory that blocks an action, if any.
+    pub fn operation_structural_conflict(
+        &self,
+        difference: &Diff,
+        action: Action,
+    ) -> Option<(ScanSide, PathBuf)> {
+        match action {
+            Action::CopyToRight => {
+                let destination = self.copy_destination(difference, action);
+                self.structural_ancestor(
+                    difference.left().expect("copy source").path.as_path(),
+                    ScanSide::Left,
+                )
+                .or_else(|| self.structural_ancestor(&destination, ScanSide::Right))
+            }
+            Action::CopyToLeft => {
+                let destination = self.copy_destination(difference, action);
+                self.structural_ancestor(
+                    difference.right().expect("copy source").path.as_path(),
+                    ScanSide::Right,
+                )
+                .or_else(|| self.structural_ancestor(&destination, ScanSide::Left))
+            }
+            Action::DeleteLeft => self.structural_ancestor(
+                difference.left().expect("deletion target").path.as_path(),
+                ScanSide::Left,
+            ),
+            Action::DeleteRight => self.structural_ancestor(
+                difference.right().expect("deletion target").path.as_path(),
+                ScanSide::Right,
+            ),
+            Action::Skip => None,
+        }
+    }
+
+    fn structural_ancestor(&self, path: &Path, side: ScanSide) -> Option<(ScanSide, PathBuf)> {
+        let blocked = match side {
+            ScanSide::Left => &self.left_structural_directories,
+            ScanSide::Right => &self.right_structural_directories,
+        };
+        path.ancestors()
+            .find(|ancestor| blocked.contains(*ancestor))
+            .map(|conflict| (side, conflict.to_path_buf()))
+    }
 }
 
 /// How the current action on a plan item was selected.
@@ -467,12 +608,21 @@ impl Plan {
         safety: SafetyPolicy,
     ) -> Result<Self, PlanError> {
         let topology = PlanTopology::new(&comparison.differences);
+        let associations = PlanAssociations::from_differences(&comparison.differences);
         let mut items = Vec::with_capacity(comparison.differences.len());
         for (index, difference) in comparison.differences.iter().enumerate() {
             let index = u32::try_from(index).map_err(|_| PlanError::TooManyItems)?;
             let id = PlanItemId::from_index(index);
             let diff_id = DiffId::from_index(index);
-            let action = automatic_action(difference, mode);
+            let proposed = automatic_action(difference, mode);
+            let action = if associations
+                .operation_structural_conflict(difference, proposed)
+                .is_some()
+            {
+                Action::Skip
+            } else {
+                proposed
+            };
             let origin = if topology.nonempty_directories[diff_id.index()] {
                 ActionOrigin::Derived
             } else {
@@ -549,6 +699,13 @@ impl Plan {
             candidate.proposed_action,
         )?;
         validate_action(&self.comparison.differences[index], &candidate, action)?;
+        if action != Action::Skip
+            && PlanAssociations::new(self)
+                .operation_structural_conflict(&self.comparison.differences[index], action)
+                .is_some()
+        {
+            return Err(PlanError::StructuralAncestor { item: id });
+        }
 
         if candidate.action == old_item.action && candidate.origin == old_item.origin {
             return Ok(());
@@ -655,6 +812,7 @@ impl Plan {
             .iter()
             .map(|item| item.action)
             .collect::<Vec<_>>();
+        let associations = PlanAssociations::from_differences(&self.comparison.differences);
         for index in directories {
             let difference = &self.comparison.differences[index];
             let action = match difference {
@@ -673,6 +831,14 @@ impl Plan {
                     )
                 }
                 _ => Action::Skip,
+            };
+            let action = if associations
+                .operation_structural_conflict(difference, action)
+                .is_some()
+            {
+                Action::Skip
+            } else {
+                action
             };
             actions[index] = action;
             self.items[index].action = action;
@@ -770,6 +936,8 @@ pub enum PlanError {
         diff: DiffId,
         action: Action,
     },
+    #[error("plan item {item:?} is beneath a structural-conflict directory and must be skipped")]
+    StructuralAncestor { item: PlanItemId },
     #[error("nonempty directory plan item {item:?} has a derived action and cannot be edited")]
     NonemptyDirectory { item: PlanItemId },
     #[error("plan summary exceeds the available 64-bit counters")]
@@ -820,6 +988,7 @@ fn validate_items(
         });
     }
 
+    let associations = PlanAssociations::from_differences(&comparison.differences);
     for (position, item) in items.iter().enumerate() {
         if item.id.index() != position {
             return Err(PlanError::InvalidItemId {
@@ -845,6 +1014,15 @@ fn validate_items(
         }
         validate_action(difference, item, item.proposed_action)?;
         validate_action(difference, item, item.action)?;
+        for action in [item.proposed_action, item.action] {
+            if action != Action::Skip
+                && associations
+                    .operation_structural_conflict(difference, action)
+                    .is_some()
+            {
+                return Err(PlanError::StructuralAncestor { item: item.id });
+            }
+        }
     }
     Ok(())
 }

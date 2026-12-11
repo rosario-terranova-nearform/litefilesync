@@ -332,13 +332,14 @@ fn structural_conflict_ancestors_block_descendant_copies_and_deletions() {
 
     let report = execute(&plan).unwrap();
 
+    assert_eq!(plan.summary().copy_to_right.count, 0);
+    assert_eq!(plan.summary().delete_right.count, 0);
+    assert_eq!(plan.summary().structural_conflicts, 1);
     for path in ["Dir/new", "dir/old"] {
         let result = result_for(&plan, &report, path);
+        assert_eq!(result.action, Action::Skip, "{result:?}");
         assert_eq!(result.status, ActionStatus::Skipped, "{result:?}");
-        assert_eq!(
-            result.error.as_ref().unwrap().kind,
-            ActionErrorKind::StructuralConflict
-        );
+        assert!(result.error.is_none(), "{result:?}");
     }
     assert_eq!(fs::read(roots.left.join("Dir/new")).unwrap(), b"new");
     assert_eq!(fs::read(roots.right.join("dir/old")).unwrap(), b"old");

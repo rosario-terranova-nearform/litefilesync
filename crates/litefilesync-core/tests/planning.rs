@@ -242,6 +242,51 @@ fn override_matrix_covers_orphans_equal_rows_and_ordinary_conflicts() {
 }
 
 #[test]
+fn structural_conflict_descendants_are_skipped_and_cannot_be_overridden() {
+    let differences = vec![
+        Diff::StructuralConflict {
+            left: vec![entry("Dir", EntryKind::Directory, 0)],
+            right: vec![entry("dir", EntryKind::Directory, 0)],
+            reason: StructuralConflictReason::AmbiguousCase,
+        },
+        Diff::LeftOnly {
+            left: file("Dir/new"),
+        },
+        Diff::RightOnly {
+            right: file("dir/old"),
+        },
+    ];
+    let mut plan = Plan::automatic(
+        comparison(differences),
+        Mode::Mirror,
+        SafetyPolicy::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        actions(&plan),
+        vec![Action::Skip, Action::Skip, Action::Skip]
+    );
+    assert_eq!(plan.summary().copy_to_right.count, 0);
+    assert_eq!(plan.summary().delete_right.count, 0);
+    assert_eq!(plan.summary().structural_conflicts, 1);
+    assert_eq!(plan.summary().skips.left_only, 1);
+    assert_eq!(plan.summary().skips.right_only, 1);
+    assert_eq!(
+        plan.set_action(PlanItemId::from_index(1), Action::CopyToRight),
+        Err(PlanError::StructuralAncestor {
+            item: PlanItemId::from_index(1)
+        })
+    );
+    assert_eq!(
+        plan.set_action(PlanItemId::from_index(2), Action::DeleteRight),
+        Err(PlanError::StructuralAncestor {
+            item: PlanItemId::from_index(2)
+        })
+    );
+}
+
+#[test]
 fn permanent_deletion_has_a_separate_explicit_approval_boundary() {
     let plan = || {
         Plan::automatic(

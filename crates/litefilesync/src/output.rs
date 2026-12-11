@@ -1,8 +1,10 @@
 use std::io::{self, Write};
+use std::path::Path;
 
 use litefilesync_core::{
     Action, ActionStatus, Comparison, ConflictReason, DeletionPolicy, Diff, Entry, ExecuteReport,
-    IssueSeverity, Mode, Plan, RelativePath, ScanIssueKind, ScanSide, StructuralConflictReason,
+    IssueSeverity, Mode, Plan, PlanAssociations, RelativePath, ScanIssueKind, ScanSide,
+    StructuralConflictReason,
 };
 
 pub fn write_comparison(writer: &mut impl Write, comparison: &Comparison) -> io::Result<usize> {
@@ -49,6 +51,7 @@ pub fn write_plan(writer: &mut impl Write, plan: &Plan) -> io::Result<()> {
         mode_name(plan.mode()),
         deletion_policy_name(plan.safety_policy().deletion_policy())
     )?;
+    let associations = PlanAssociations::new(plan);
     for item in plan.items() {
         let difference = plan
             .difference(item.diff_id())
@@ -60,13 +63,12 @@ pub fn write_plan(writer: &mut impl Write, plan: &Plan) -> io::Result<()> {
                 } else {
                     "COPY_TO_RIGHT"
                 };
-                write_pair(
+                let destination = associations.copy_destination(difference, item.action());
+                write_pair_paths(
                     writer,
                     label,
-                    difference.left().expect("copy source"),
-                    difference
-                        .right()
-                        .unwrap_or_else(|| difference.left().expect("copy source")),
+                    difference.left().expect("copy source").path.as_path(),
+                    &destination,
                 )?;
             }
             Action::CopyToLeft => {
@@ -75,13 +77,12 @@ pub fn write_plan(writer: &mut impl Write, plan: &Plan) -> io::Result<()> {
                 } else {
                     "COPY_TO_LEFT"
                 };
-                write_pair(
+                let destination = associations.copy_destination(difference, item.action());
+                write_pair_paths(
                     writer,
                     label,
-                    difference
-                        .left()
-                        .unwrap_or_else(|| difference.right().expect("copy source")),
-                    difference.right().expect("copy source"),
+                    &destination,
+                    difference.right().expect("copy source").path.as_path(),
                 )?;
             }
             Action::DeleteLeft => writeln!(
@@ -245,11 +246,20 @@ fn write_difference(writer: &mut impl Write, difference: &Diff) -> io::Result<()
 }
 
 fn write_pair(writer: &mut impl Write, label: &str, left: &Entry, right: &Entry) -> io::Result<()> {
+    write_pair_paths(writer, label, left.path.as_path(), right.path.as_path())
+}
+
+fn write_pair_paths(
+    writer: &mut impl Write,
+    label: &str,
+    left: &Path,
+    right: &Path,
+) -> io::Result<()> {
     writeln!(
         writer,
         "{label} left={} right={}",
-        path_text(&left.path),
-        path_text(&right.path)
+        native_path_text(left),
+        native_path_text(right)
     )
 }
 
@@ -265,6 +275,10 @@ fn write_entry_list(writer: &mut impl Write, entries: &[Entry]) -> io::Result<()
 }
 
 fn path_text(path: &RelativePath) -> String {
+    native_path_text(path.as_path())
+}
+
+fn native_path_text(path: &Path) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -393,6 +407,52 @@ mod tests {
     fn text_paths_escape_controls_and_literal_escape_prefixes() {
         let path = RelativePath::new("line\nnext\\literal").unwrap();
         assert_eq!(path_text(&path), "line\\nnext\\\\literal");
+    }
+
+    #[test]
+    fn plan_output_uses_resolved_destination_ancestors_in_both_directions() {
+        use litefilesync_core::{CompareOptions, PortablePermissions};
+
+        let entry = |path: &str, kind: litefilesync_core::EntryKind| Entry {
+            path: RelativePath::new(path).unwrap(),
+            kind,
+            size: 0,
+            mtime: None,
+            symlink_target: None,
+            content_hash: None,
+            permissions: PortablePermissions::default(),
+        };
+        let comparison = Comparison {
+            left_root: "left".into(),
+            right_root: "right".into(),
+            options: CompareOptions::default(),
+            differences: vec![
+                Diff::Equal {
+                    left: entry("Dir", litefilesync_core::EntryKind::Directory),
+                    right: entry("dir", litefilesync_core::EntryKind::Directory),
+                },
+                Diff::LeftOnly {
+                    left: entry("Dir/new", litefilesync_core::EntryKind::File),
+                },
+                Diff::RightOnly {
+                    right: entry("dir/existing", litefilesync_core::EntryKind::File),
+                },
+            ],
+            issues: Vec::new(),
+        };
+        let mut plan = Plan::automatic(comparison, Mode::Mirror, Default::default()).unwrap();
+        plan.set_action(
+            litefilesync_core::PlanItemId::from_index(2),
+            Action::CopyToLeft,
+        )
+        .unwrap();
+        let mut output = Vec::new();
+
+        write_plan(&mut output, &plan).unwrap();
+
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("COPY_TO_RIGHT left=Dir/new right=dir/new"));
+        assert!(output.contains("COPY_TO_LEFT left=Dir/existing right=dir/existing"));
     }
 
     #[cfg(unix)]

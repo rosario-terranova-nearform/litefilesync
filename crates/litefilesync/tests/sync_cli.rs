@@ -259,6 +259,33 @@ fn structural_case_conflicts_are_printed_and_exit_four_without_modifications() {
 }
 
 #[test]
+fn dry_run_suppresses_descendant_actions_below_structural_conflicts() {
+    let roots = roots();
+    fs::create_dir(roots.left.join("Dir")).unwrap();
+    fs::create_dir(roots.right.join("dir")).unwrap();
+    fs::write(roots.left.join("Dir/new"), b"new").unwrap();
+    fs::write(roots.right.join("dir/old"), b"old").unwrap();
+
+    let output = run_sync(&roots, &["--mode", "mirror", "--dry-run"]);
+    if !stdout(&output).contains("STRUCTURAL_CONFLICT ambiguous-case") {
+        eprintln!(
+            "skipping unknown-case dry-run test because automatic case detection is available"
+        );
+        return;
+    }
+
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(!stdout(&output).contains("COPY_TO_RIGHT"));
+    assert!(!stdout(&output).contains("DELETE_RIGHT"));
+    assert!(stdout(&output).contains("copy_to_right=0"));
+    assert!(stdout(&output).contains("delete_right=0"));
+    assert!(stdout(&output).contains("structural_conflicts=1"));
+    assert_eq!(fs::read(roots.left.join("Dir/new")).unwrap(), b"new");
+    assert_eq!(fs::read(roots.right.join("dir/old")).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&roots.temporary).unwrap().count(), 2);
+}
+
+#[test]
 fn permanent_deletion_requires_a_distinct_exact_confirmation() {
     let roots = roots();
     fs::write(roots.right.join("delete"), b"user data").unwrap();

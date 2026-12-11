@@ -25,8 +25,8 @@ pub use execute::{
 };
 pub use plan::{
     automatic_action, Action, ActionOrigin, ApprovedPlan, CountBytes, DeletionPolicy, DiffId, Mode,
-    PermanentDeletionApproval, Plan, PlanError, PlanItem, PlanItemId, PlanSummary,
-    ReplacementSummary, SafetyPolicy, SkipSummary, VersioningOptions,
+    PermanentDeletionApproval, Plan, PlanAssociations, PlanError, PlanItem, PlanItemId,
+    PlanSummary, ReplacementSummary, SafetyPolicy, SkipSummary, VersioningOptions,
 };
 pub use scan::{
     scan, scan_with_options, validate_root, validate_roots, ScanCancellation, ScanOptions,
