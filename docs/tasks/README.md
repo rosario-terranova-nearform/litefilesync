@@ -34,11 +34,11 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-018](LFS-018.md) | Add execution and safety integration tests | Complete |
 | [LFS-019](LFS-019.md) | Document synchronization safety and verify execution | Complete |
 | [LFS-020](LFS-020.md) | Add the TUI application and worker architecture | Complete |
-| [LFS-021](LFS-021.md) | Implement the virtualized two-panel comparison list | Not started |
-| [LFS-022](LFS-022.md) | Add navigation, view filtering and status totals | Not started |
-| [LFS-023](LFS-023.md) | Add rescanning and scan progress views | Not started |
-| [LFS-024](LFS-024.md) | Add large-tree and application-state tests | Not started |
-| [LFS-025](LFS-025.md) | Document read-only TUI controls | Not started |
+| [LFS-021](LFS-021.md) | Implement the virtualized two-panel comparison list | Complete |
+| [LFS-022](LFS-022.md) | Add navigation, view filtering and status totals | Complete |
+| [LFS-023](LFS-023.md) | Add rescanning and scan progress views | Complete |
+| [LFS-024](LFS-024.md) | Add large-tree and application-state tests | Complete |
+| [LFS-025](LFS-025.md) | Document read-only TUI controls | Complete |
 | [LFS-026](LFS-026.md) | Implement per-row action editing | Not started |
 | [LFS-027](LFS-027.md) | Add mode changes and override-aware recomparison | Not started |
 | [LFS-028](LFS-028.md) | Implement the synchronization confirmation dialog | Not started |

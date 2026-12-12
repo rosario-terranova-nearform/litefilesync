@@ -6,7 +6,7 @@ Its workflow is inspired by the compare, review and synchronize workflow popular
 
 ## Project status
 
-The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison and case-sensitivity policies exist. The `compare` and `sync` CLI commands are implemented, including dry runs, confirmation and ordered, cancellable execution. The core generates mirror and update plans, validates overrides and approval, and enforces its copy, data-protection and deletion safeguards. A read-only TUI application shell performs scanning, comparison and planning on a background worker; its detailed comparison list, editing and interactive synchronization remain unimplemented. This README describes both implemented behavior and the remaining version 1 plan.
+The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison and case-sensitivity policies exist. The `compare` and `sync` CLI commands are implemented, including dry runs, confirmation and ordered, cancellable execution. The core generates mirror and update plans, validates overrides and approval, and enforces its copy, data-protection and deletion safeguards. The read-only TUI provides a virtualized two-panel comparison list, navigation, display filtering, cached plan totals, progress views and controlled rescanning on a background worker. TUI action editing and interactive synchronization remain unimplemented. This README describes both implemented behavior and the remaining version 1 plan.
 
 Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
 
@@ -337,7 +337,7 @@ Special files are reported but never copied or deleted. Internal symlinks are no
 
 ## Synchronization CLI and planned workflows
 
-The `sync` command and the read-only TUI entry point are implemented. Profile workflows and detailed interactive synchronization remain planned.
+The `sync` command and the read-only TUI are implemented. Profile workflows, TUI action editing and interactive TUI synchronization remain planned.
 
 ```sh
 # Open the TUI, using update mode by default
@@ -388,39 +388,57 @@ Without `--dry-run` or `--yes`, confirmation requires an interactive stdin and s
 - Intentional mode-based skips are counted but not printed individually by default.
 - JSON output is not included in version 1.
 
-## TUI shell and planned interface
+## Read-only TUI
 
-The current TUI is a read-only application shell. It starts scanning, cancellable comparison and unapproved planning on a background worker, displays coalesced progress and a result summary, and uses `q` for controlled cancellation and exit. Terminal state is restored on normal exit and application errors. The plan is not executed by this shell.
+Open the TUI with two local directory roots. Update mode is the default; mirror mode changes the proposed actions shown in the review list.
 
-The following detailed interface remains planned. The main screen will have left and right panels with a central action column. Rows will represent the sorted union of relative paths, with virtualized rendering.
+```sh
+litefilesync <left> <right>
+litefilesync <left> <right> --mode mirror
+```
+
+The TUI performs scanning, cancellable comparison and unapproved planning on a background worker. It never approves a plan or executes synchronization. **Per-row action editing and interactive synchronization are not yet implemented.** The `h`, `l`, `d`, `Space`, `r`, `m`, `s` and `e` keys therefore have no editing or execution effect. Use the `sync` CLI command for the implemented confirmation and execution workflow.
+
+### Comparison display
+
+The main screen shows full relative paths in separate left and right panels, with the proposed action in the central column. Case-insensitive matches retain each side's actual path spelling. The sorted rows include files, symlinks, directories and issue-only entries such as unsupported special files. Rendering is virtualized: only visible rows are prepared for each frame.
+
+The default view hides `Equal` rows unless they have an associated issue. Status totals come directly from the cached plan summary and include copies, replacements, deletions, byte counts, conflicts and skips. Filtering or hiding rows never removes work from the plan.
+
+Row indicators are:
+
+| Indicator | Meaning |
+|---|---|
+| `[F]`, `[D]`, `[S]` | File, directory or symlink |
+| `[D+]` | Nonempty directory with a derived, read-only action |
+| `[?]` | Entry known only through a scan issue |
+| `!` | Warning or structural scan/hash issue |
+| `!!` | Structural comparison conflict |
+| `?` | Unsupported special file |
+| Parentheses around an action | Derived directory action |
+
+Non-UTF-8 paths are converted lossily only for terminal display and filtering. Their native core paths remain unchanged.
+
+### Controls
 
 | Key | Action |
 |---|---|
 | `Up`, `Down`, `j`, `k` | Move selection |
 | `PageUp`, `PageDown` | Move by one viewport |
 | `Home`, `End` | Move to the first or last row |
-| `h` | Select `CopyToLeft` when legal |
-| `l` | Select `CopyToRight` when legal |
-| `d` | Select the legal orphan deletion action |
-| `Space` | Select `Skip` |
-| `r` | Restore the proposed action |
-| `c` | Scan and compare again |
-| `m` | Toggle mirror and update modes |
-| `s` | Open synchronization confirmation |
 | `a` | Toggle non-equal and all-row views |
-| `/` | Filter displayed paths, case-insensitively |
-| `Esc` | Clear the display filter or close a dialog |
-| `?` | Show help |
-| `e` | Show execution errors |
-| `q` | Quit or request controlled cancellation |
+| `/` | Start or resume a case-insensitive display-only path filter |
+| `Enter` while filtering | Finish editing and keep the filter |
+| `Backspace` while filtering | Delete the last filter character |
+| `Esc` | Clear the display filter or close help |
+| `c` | Start a fresh comparison; cancel an active worker first |
+| `?` | Show or close help |
+| `q` | Quit, with controlled cancellation of an active worker |
+| `Ctrl-C` | Interrupt and exit with code `130` |
 
-The default view hides `Equal` rows. The `/` filter changes only what is displayed and never changes the plan.
+Printable characters entered while filtering become part of the query, including `q` and `c`. Press `Enter` to return to normal controls.
 
-Changing modes or recomparing asks before discarding overrides. Editing is disabled during execution.
-
-The confirmation dialog shows roots, mode, deletion policy, copy and deletion totals, replacements, conflicts, skips, overrides and versioning paths. Permanent mode requires typing `DELETE` and cannot be enabled from the dialog itself.
-
-Scan and execution workers report coalesced progress. After execution, results remain available for inspection until the user explicitly requests a fresh comparison.
+Progress displays report the current phase, relative path, scanned entry count and issue count. Repeated `c` presses queue only one replacement comparison. The previous worker must finish cancellation before the new one starts, and stale worker messages are ignored. Previous results remain visible and navigable while the replacement comparison runs. Structural scan or hash issues are displayed and prevent planning or any future synchronization action. Terminal state is restored on normal exit and application errors.
 
 ## Filters
 
