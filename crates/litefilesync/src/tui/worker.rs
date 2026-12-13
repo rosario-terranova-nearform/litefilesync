@@ -64,6 +64,14 @@ pub enum WorkerMessage {
     },
 }
 
+struct WorkerConfig {
+    left: PathBuf,
+    right: PathBuf,
+    options: CompareOptions,
+    mode: Mode,
+    safety: SafetyPolicy,
+}
+
 pub struct ScanWorker {
     cancellation: ScanCancellation,
     receiver: Receiver<WorkerMessage>,
@@ -76,21 +84,21 @@ impl ScanWorker {
         right: PathBuf,
         options: CompareOptions,
         mode: Mode,
+        safety: SafetyPolicy,
         generation: u64,
         cancellation: ScanCancellation,
     ) -> Self {
         let worker_cancellation = cancellation.clone();
         let (sender, receiver) = mpsc::channel();
+        let config = WorkerConfig {
+            left,
+            right,
+            options,
+            mode,
+            safety,
+        };
         let join = thread::spawn(move || {
-            run_worker(
-                left,
-                right,
-                options,
-                mode,
-                generation,
-                worker_cancellation,
-                sender,
-            );
+            run_worker(config, generation, worker_cancellation, sender);
         });
         Self {
             cancellation,
@@ -128,14 +136,18 @@ impl Drop for ScanWorker {
 }
 
 fn run_worker(
-    left: PathBuf,
-    right: PathBuf,
-    options: CompareOptions,
-    mode: Mode,
+    config: WorkerConfig,
     generation: u64,
     cancellation: ScanCancellation,
     sender: Sender<WorkerMessage>,
 ) {
+    let WorkerConfig {
+        left,
+        right,
+        options,
+        mode,
+        safety,
+    } = config;
     let mut progress = ProgressCoalescer::new(sender.clone(), generation);
     let outcome = (|| {
         check_cancelled(&cancellation)?;
@@ -170,7 +182,7 @@ fn run_worker(
         if comparison.has_structural_issues() {
             return Ok(PreparedComparison::Blocked(Box::new(comparison)));
         }
-        let plan = Plan::automatic(comparison, mode, SafetyPolicy::default())
+        let plan = Plan::automatic(comparison, mode, safety)
             .map_err(|error| Error::Io(std::io::Error::other(error)))?;
         Ok(PreparedComparison::Ready(Box::new(plan)))
     })();
@@ -317,6 +329,7 @@ mod tests {
             right.clone(),
             CompareOptions::default(),
             Mode::Update,
+            SafetyPolicy::default(),
             1,
             ScanCancellation::new(),
         );
@@ -351,6 +364,7 @@ mod tests {
             right,
             CompareOptions::default(),
             Mode::Update,
+            SafetyPolicy::default(),
             1,
             cancellation,
         );

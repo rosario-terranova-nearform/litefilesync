@@ -12,10 +12,10 @@ use anyhow::Context;
 use clap::Parser;
 use litefilesync_core::{
     compare_with_options_cancellable, scan_with_options, validate_roots, CompareOptions,
-    ScanOptions,
+    DeletionPolicy, SafetyPolicy, ScanOptions, VersioningOptions,
 };
 
-use crate::cli::{Cli, Commands, CompareArgs};
+use crate::cli::{Cli, Commands, CompareArgs, DeletionPolicyValue};
 
 const EXIT_NO_DIFFERENCES: u8 = 0;
 const EXIT_DIFFERENCES: u8 = 1;
@@ -51,7 +51,23 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             let (Some(left), Some(right)) = (cli.left, cli.right) else {
                 unreachable!("clap requires two roots when no subcommand is used")
             };
-            tui::run(left, right, cli.mode.into())
+            let deletion_policy = if cli.permanent_deletion {
+                DeletionPolicy::Permanent
+            } else {
+                match cli.deletion_policy {
+                    DeletionPolicyValue::Versioning => DeletionPolicy::Versioning,
+                    DeletionPolicyValue::Trash => DeletionPolicy::Trash,
+                }
+            };
+            let versioning =
+                VersioningOptions::new(cli.left_versioning_path, cli.right_versioning_path)
+                    .context("invalid TUI versioning configuration")?;
+            tui::run(
+                left,
+                right,
+                cli.mode.into(),
+                SafetyPolicy::new(deletion_policy, versioning),
+            )
         }
     }
 }

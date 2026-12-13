@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::cell::Cell;
 
 use litefilesync_core::{
-    Action, ActionOrigin, ComparisonIssue, Diff, Entry, EntryKind, IssueSeverity, RelativePath,
-    ScanIssueKind, ScanSide,
+    Action, ActionOrigin, ComparisonIssue, Diff, Entry, EntryKind, IssueSeverity, Plan, PlanItemId,
+    RelativePath, ScanIssueKind, ScanSide,
 };
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -118,6 +118,7 @@ pub struct ComparisonRow {
     left: Option<SideDisplay>,
     right: Option<SideDisplay>,
     difference: RowDifference,
+    plan_item: Option<PlanItemId>,
     action: Option<Action>,
     origin: Option<ActionOrigin>,
     nonempty_directory: bool,
@@ -131,6 +132,7 @@ impl ComparisonRow {
             left: SideDisplay::from_entries(difference.left_entries()),
             right: SideDisplay::from_entries(difference.right_entries()),
             difference: RowDifference::from_difference(difference),
+            plan_item: item.map(|item| item.id()),
             action: item.map(|item| item.action()),
             origin: item.map(|item| item.origin()),
             nonempty_directory: false,
@@ -143,6 +145,7 @@ impl ComparisonRow {
             left: None,
             right: None,
             difference: RowDifference::Issue,
+            plan_item: None,
             action: None,
             origin: None,
             nonempty_directory: false,
@@ -265,6 +268,7 @@ impl ComparisonRow {
             }),
             right: None,
             difference: RowDifference::LeftOnly,
+            plan_item: None,
             action: Some(Action::CopyToRight),
             origin: Some(ActionOrigin::Proposed),
             nonempty_directory: false,
@@ -412,6 +416,25 @@ impl ComparisonList {
     pub fn selected_row(&self) -> Option<&ComparisonRow> {
         let row = self.visible_row(self.selected?)?;
         Some(row)
+    }
+
+    pub fn selected_plan_item(&self) -> Option<PlanItemId> {
+        self.selected_row()?.plan_item
+    }
+
+    /// Refreshes cached action markers after core-validated edits or replanning.
+    /// Selection, filtering and the display index remain unchanged.
+    pub fn refresh_actions(&mut self, plan: &Plan) {
+        for row in &mut self.rows {
+            let Some(id) = row.plan_item else {
+                continue;
+            };
+            let item = plan
+                .item(id)
+                .expect("comparison rows retain valid plan IDs");
+            row.action = Some(item.action());
+            row.origin = Some(item.origin());
+        }
     }
 
     pub fn toggle_show_all(&mut self) {
@@ -718,6 +741,23 @@ mod tests {
             .find(|row| row.sort_path.as_path() == std::path::Path::new("issue-dir/named-pipe"))
             .unwrap();
         assert!(special.side_text(special.right.as_ref()).contains("?[?]"));
+    }
+
+    #[test]
+    fn refreshed_override_markers_preserve_derived_directory_markers() {
+        let mut prepared = prepared(
+            vec![Diff::LeftOnly {
+                left: entry("file", EntryKind::File),
+            }],
+            Vec::new(),
+        );
+        let PreparedComparison::Ready(plan) = &mut prepared else {
+            unreachable!();
+        };
+        plan.set_action(PlanItemId::from_index(0), Action::DeleteLeft)
+            .unwrap();
+        let list = ComparisonList::from_prepared(&prepared, true, String::new());
+        assert_eq!(list.rows[0].action_text(), "*del-L");
     }
 
     #[test]

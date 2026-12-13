@@ -8,9 +8,9 @@ This file contains only agent workflow and engineering guidance. Avoid duplicati
 
 ## Project status
 
-`LFS-001` through `LFS-025` are complete. The workspace includes scanning and comparison, the `compare` and `sync` CLI commands, automatic and editable plans, explicit approval, ordered cancellable execution, and approval-gated protection, copy and deletion primitives. The read-only TUI runs scanning, comparison and planning on a background worker and provides a virtualized comparison list, navigation, display filtering, progress views and controlled rescanning. TUI action editing and interactive synchronization remain unimplemented.
+`LFS-001` through `LFS-030` are complete. The workspace includes scanning and comparison, the `compare` and `sync` CLI commands, automatic and editable plans, explicit approval, ordered cancellable execution, and approval-gated protection, copy and deletion primitives. The interactive TUI provides a virtualized comparison list, validated action editing, override-aware mode changes and rescanning, explicit synchronization confirmation, background execution with controlled cancellation, and retained completion and error reviews. Additional TUI action/execution tests and final interactive workflow documentation remain separate tasks.
 
-Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-026` is the next implementation task.
+Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-031` is the next implementation task.
 
 ## Project constraints
 
@@ -82,7 +82,7 @@ Treat these README sections as normative references when implementing the corres
 | Approval, stale checks, backups and execution order | [Data safety](README.md#data-safety) |
 | Preserved and ignored metadata | [Metadata scope](README.md#metadata-scope) |
 | CLI syntax and output | [Synchronization CLI and planned workflows](README.md#synchronization-cli-and-planned-workflows) |
-| TUI keys and interaction | [Read-only TUI](README.md#read-only-tui) |
+| TUI keys and interaction | [Interactive TUI](README.md#interactive-tui) |
 | Persistent filter semantics | [Filters](README.md#filters) |
 | TOML schema and option precedence | [Profiles](README.md#profiles) |
 | Process result behavior | [Exit codes](README.md#exit-codes) |

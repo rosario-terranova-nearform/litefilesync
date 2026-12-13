@@ -23,6 +23,18 @@ pub struct Cli {
     /// Initial synchronization mode for the interactive TUI.
     #[arg(long, value_enum, default_value_t = ModeValue::Update, requires = "left")]
     pub mode: ModeValue,
+    /// Protection for deleted and replaced data in the interactive TUI.
+    #[arg(long, value_enum, default_value_t = DeletionPolicyValue::Versioning, requires = "left")]
+    pub deletion_policy: DeletionPolicyValue,
+    /// Select permanent TUI deletion for this run; the dialog still requires DELETE.
+    #[arg(long, conflicts_with = "deletion_policy", requires = "left")]
+    pub permanent_deletion: bool,
+    /// Absolute versioning directory override for the left TUI root.
+    #[arg(long, value_name = "PATH", requires = "left")]
+    pub left_versioning_path: Option<PathBuf>,
+    /// Absolute versioning directory override for the right TUI root.
+    #[arg(long, value_name = "PATH", requires = "left")]
+    pub right_versioning_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -190,8 +202,46 @@ mod tests {
     fn tui_roots_default_to_update_and_accept_mirror() {
         let cli = Cli::try_parse_from(["litefilesync", "left", "right"]).unwrap();
         assert_eq!(cli.mode, ModeValue::Update);
+        assert_eq!(cli.deletion_policy, DeletionPolicyValue::Versioning);
+        assert!(!cli.permanent_deletion);
         let cli =
             Cli::try_parse_from(["litefilesync", "left", "right", "--mode", "mirror"]).unwrap();
         assert_eq!(cli.mode, ModeValue::Mirror);
+    }
+
+    #[test]
+    fn tui_permanent_deletion_is_startup_only_and_custom_paths_are_accepted() {
+        let cli = Cli::try_parse_from([
+            "litefilesync",
+            "left",
+            "right",
+            "--deletion-policy",
+            "trash",
+        ])
+        .unwrap();
+        assert_eq!(cli.deletion_policy, DeletionPolicyValue::Trash);
+
+        let cli =
+            Cli::try_parse_from(["litefilesync", "left", "right", "--permanent-deletion"]).unwrap();
+        assert!(cli.permanent_deletion);
+
+        let cli = Cli::try_parse_from([
+            "litefilesync",
+            "left",
+            "right",
+            "--left-versioning-path",
+            "/backups/left",
+            "--right-versioning-path",
+            "/backups/right",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.left_versioning_path,
+            Some(PathBuf::from("/backups/left"))
+        );
+        assert_eq!(
+            cli.right_versioning_path,
+            Some(PathBuf::from("/backups/right"))
+        );
     }
 }

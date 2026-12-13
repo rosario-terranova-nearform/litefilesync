@@ -39,11 +39,11 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-023](LFS-023.md) | Add rescanning and scan progress views | Complete |
 | [LFS-024](LFS-024.md) | Add large-tree and application-state tests | Complete |
 | [LFS-025](LFS-025.md) | Document read-only TUI controls | Complete |
-| [LFS-026](LFS-026.md) | Implement per-row action editing | Not started |
-| [LFS-027](LFS-027.md) | Add mode changes and override-aware recomparison | Not started |
-| [LFS-028](LFS-028.md) | Implement the synchronization confirmation dialog | Not started |
-| [LFS-029](LFS-029.md) | Execute approved plans on a background worker | Not started |
-| [LFS-030](LFS-030.md) | Add completion summaries and error review | Not started |
+| [LFS-026](LFS-026.md) | Implement per-row action editing | Complete |
+| [LFS-027](LFS-027.md) | Add mode changes and override-aware recomparison | Complete |
+| [LFS-028](LFS-028.md) | Implement the synchronization confirmation dialog | Complete |
+| [LFS-029](LFS-029.md) | Execute approved plans on a background worker | Complete |
+| [LFS-030](LFS-030.md) | Add completion summaries and error review | Complete |
 | [LFS-031](LFS-031.md) | Add TUI action and execution tests | Not started |
 | [LFS-032](LFS-032.md) | Document interactive synchronization workflows | Not started |
 | [LFS-033](LFS-033.md) | Implement ordered gitignore-style filter rules | Not started |
