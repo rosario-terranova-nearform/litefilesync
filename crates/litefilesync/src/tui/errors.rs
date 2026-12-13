@@ -1,4 +1,7 @@
-use litefilesync_core::{ActionStatus, ExecuteReport, Plan};
+#[cfg(test)]
+use std::cell::Cell as StdCell;
+
+use litefilesync_core::{ActionResult, ActionStatus, ExecuteReport, Plan};
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Cell, Row, Table};
@@ -15,6 +18,8 @@ pub struct ExecutionErrorList {
     selected: Option<usize>,
     offset: usize,
     viewport_height: usize,
+    #[cfg(test)]
+    result_accesses: StdCell<u64>,
 }
 
 impl ExecutionErrorList {
@@ -43,6 +48,8 @@ impl ExecutionErrorList {
             selected,
             offset: 0,
             viewport_height: 1,
+            #[cfg(test)]
+            result_accesses: StdCell::new(0),
         }
     }
 
@@ -94,6 +101,16 @@ impl ExecutionErrorList {
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect, plan: &Plan, report: &ExecuteReport) {
+        self.render_results(frame, area, plan, report.results());
+    }
+
+    fn render_results(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        plan: &Plan,
+        results: &[ActionResult],
+    ) {
         let block = Block::default()
             .title(format!(
                 "Execution issues: {} | e/Esc: return to comparison",
@@ -110,7 +127,9 @@ impl ExecutionErrorList {
         self.ensure_selection_visible();
         let rows = self.visible_range().map(|visible_index| {
             let result_index = self.result_indices[visible_index];
-            let result = &report.results()[result_index];
+            #[cfg(test)]
+            self.result_accesses.set(self.result_accesses.get() + 1);
+            let result = &results[result_index];
             let item = plan.item(result.item).expect("execution result plan item");
             let difference = plan
                 .difference(item.diff_id())
@@ -174,7 +193,49 @@ impl ExecutionErrorList {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use litefilesync_core::{
+        Action, ActionError, ActionErrorKind, CompareOptions, Comparison, Diff, Entry, EntryKind,
+        Mode, PlanItemId, RelativePath, SafetyPolicy,
+    };
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
     use super::*;
+
+    fn plan() -> Plan {
+        let entry = Entry {
+            path: RelativePath::new("file").unwrap(),
+            kind: EntryKind::File,
+            size: 1,
+            mtime: None,
+            symlink_target: None,
+            content_hash: None,
+            permissions: Default::default(),
+        };
+        Plan::automatic(
+            Comparison {
+                left_root: PathBuf::from("left"),
+                right_root: PathBuf::from("right"),
+                options: CompareOptions::default(),
+                differences: vec![Diff::LeftOnly { left: entry }],
+                issues: Vec::new(),
+            },
+            Mode::Update,
+            SafetyPolicy::default(),
+        )
+        .unwrap()
+    }
+
+    fn result(status: ActionStatus) -> ActionResult {
+        ActionResult {
+            item: PlanItemId::from_index(0),
+            action: Action::CopyToRight,
+            status,
+            error: None,
+        }
+    }
 
     #[test]
     fn large_error_indices_navigate_without_scanning_the_backing_results() {
@@ -188,5 +249,62 @@ mod tests {
         list.navigate(Navigation::PageUp);
         assert_eq!(list.selected, Some(499_979));
         assert_eq!(list.visible_range(), 499_979..499_999);
+    }
+
+    #[test]
+    fn large_error_rendering_resolves_only_viewport_results() {
+        let results = vec![result(ActionStatus::Cancelled); 500_000];
+        let plan = plan();
+        let mut list = ExecutionErrorList::from_indices((0..500_000).collect());
+        list.viewport_height = 20;
+        list.navigate(Navigation::End);
+        let backend = TestBackend::new(120, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        list.result_accesses.set(0);
+
+        terminal
+            .draw(|frame| list.render_results(frame, frame.area(), &plan, &results))
+            .unwrap();
+
+        assert_eq!(list.viewport_height, 9);
+        assert_eq!(list.result_accesses.get(), 9);
+        assert_eq!(list.visible_range(), 499_991..500_000);
+    }
+
+    #[test]
+    fn severe_restoration_errors_are_visible_and_emphasized() {
+        let mut severe = result(ActionStatus::Failed);
+        severe.error = Some(ActionError {
+            kind: ActionErrorKind::Restoration,
+            path: PathBuf::from("right/file"),
+            message: String::from("old data remains at the backup location"),
+            severe: true,
+        });
+        let plan = plan();
+        let mut list = ExecutionErrorList::from_indices(vec![0]);
+        let backend = TestBackend::new(160, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal
+            .draw(|frame| list.render_results(frame, frame.area(), &plan, &[severe]))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("SEVERE"));
+        assert!(text.contains("Restoration"));
+        assert!(text.contains("old data remains at the backup location"));
+        let severe_cell = (0..buffer.area.width)
+            .map(|x| &buffer[(x, 2)])
+            .find(|cell| cell.symbol() == "S")
+            .expect("severe status cell");
+        assert_eq!(severe_cell.fg, Color::Red);
+        assert!(severe_cell.modifier.contains(Modifier::BOLD));
     }
 }

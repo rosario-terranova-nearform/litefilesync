@@ -524,11 +524,11 @@ Profile rules:
 
 | Code | Meaning |
 |---|---|
-| `0` | `compare`: no differences. `sync`: required actions completed without conflicts or errors. Dry run: no proposed changes or conflicts |
+| `0` | `compare`: no differences. `sync`: required actions completed without conflicts or errors. Dry run: no proposed changes or conflicts. TUI: quit without a failed or incomplete execution |
 | `1` | `compare`: differences found. Dry run: proposed changes or conflicts |
 | `2` | CLI usage error reported by `clap` |
-| `3` | Scan, hash, comparison or validation failure before modifications |
-| `4` | Partial execution, failed action, changed file or unresolved conflict |
+| `3` | Scan, hash, comparison or validation failure before modifications, including TUI execution validation |
+| `4` | Partial execution, failed action, changed file or unresolved conflict, including TUI cancellation through `q` |
 | `5` | Confirmation declined or interactive confirmation unavailable |
 | `130` | Interrupted with Ctrl-C |
 

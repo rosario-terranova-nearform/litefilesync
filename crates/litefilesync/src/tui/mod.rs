@@ -28,6 +28,11 @@ use app::{App, AppCommand, Dialog, ExecutionStatus, InputMode, View, WorkerStatu
 use terminal::TerminalGuard;
 use worker::{ScanWorker, WorkerPhase};
 
+const EXIT_SUCCESS: u8 = 0;
+const EXIT_BEFORE_EXECUTION_FAILURE: u8 = 3;
+const EXIT_PARTIAL_EXECUTION: u8 = 4;
+const EXIT_INTERRUPTED: u8 = 130;
+
 pub fn run(left: PathBuf, right: PathBuf, mode: Mode, safety: SafetyPolicy) -> anyhow::Result<u8> {
     let mut terminal_guard = TerminalGuard::enter().context("failed to initialize the terminal")?;
     let backend = CrosstermBackend::new(io::stdout());
@@ -201,7 +206,7 @@ fn run_event_loop(
                     app.error.as_deref().unwrap_or("unknown worker error")
                 ));
             }
-            return Ok(if cancel::is_interrupted() { 130 } else { 0 });
+            return Ok(app_exit_code(app, cancel::is_interrupted()));
         }
 
         terminal
@@ -260,6 +265,26 @@ fn run_event_loop(
                 }
             }
         }
+    }
+}
+
+fn app_exit_code(app: &App, interrupted: bool) -> u8 {
+    if interrupted {
+        return EXIT_INTERRUPTED;
+    }
+    if app.execution_error().is_some() {
+        return EXIT_BEFORE_EXECUTION_FAILURE;
+    }
+    let Some(report) = app.execution_report() else {
+        return EXIT_SUCCESS;
+    };
+    let Some(plan) = app.plan() else {
+        return EXIT_PARTIAL_EXECUTION;
+    };
+    if report.is_cancelled() || crate::sync::has_partial_execution(plan, report) {
+        EXIT_PARTIAL_EXECUTION
+    } else {
+        EXIT_SUCCESS
     }
 }
 
@@ -636,6 +661,11 @@ fn sync_dialog_lines(app: &App, dialog: &app::SyncDialog) -> Vec<Line<'static>> 
     let summary = plan.summary();
     let skips = summary.skips.left_only + summary.skips.right_only + summary.skips.paired;
     let policy = plan.safety_policy().deletion_policy();
+    let replacement_old_label = if policy == DeletionPolicy::Permanent {
+        "permanently deleted old"
+    } else {
+        "protected old"
+    };
     let mut lines = vec![
         Line::from("Review every risk before approval. No filesystem action has started."),
         Line::from(format!("Left root:  {}", comparison.left_root.display())),
@@ -653,13 +683,13 @@ fn sync_dialog_lines(app: &App, dialog: &app::SyncDialog) -> Vec<Line<'static>> 
             summary.copy_to_left.bytes
         )),
         Line::from(format!(
-            "Replacements ->: {} (new {} B, protected old {} B)",
+            "Replacements ->: {} (new {} B, {replacement_old_label} {} B)",
             summary.replace_on_right.count,
             summary.replace_on_right.source_bytes,
             summary.replace_on_right.destination_bytes
         )),
         Line::from(format!(
-            "Replacements <-: {} (new {} B, protected old {} B)",
+            "Replacements <-: {} (new {} B, {replacement_old_label} {} B)",
             summary.replace_on_left.count,
             summary.replace_on_left.source_bytes,
             summary.replace_on_left.destination_bytes
@@ -826,6 +856,28 @@ mod tests {
         }
     }
 
+    fn app_with_plan(plan: Plan) -> App {
+        let mut app = app();
+        app.apply(WorkerMessage::Finished {
+            generation: 1,
+            prepared: PreparedComparison::Ready(Box::new(plan)),
+        });
+        app
+    }
+
+    fn start_execution(app: &mut App) -> (u64, Box<ApprovedPlan>) {
+        app.handle_key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::NONE,
+        ));
+        let AppCommand::StartExecution { generation, plan } = app.handle_key(
+            crossterm::event::KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        ) else {
+            panic!("confirmation should approve execution");
+        };
+        (generation, plan)
+    }
+
     #[test]
     fn status_uses_the_cached_plan_summary() {
         let mut app = app();
@@ -988,6 +1040,36 @@ mod tests {
     }
 
     #[test]
+    fn permanent_dialog_does_not_claim_replacements_are_protected() {
+        let mut app = app();
+        let plan = Plan::automatic(
+            comparison(
+                vec![Diff::NewerLeft {
+                    left: entry("replace", 5),
+                    right: entry("replace", 2),
+                }],
+                Vec::new(),
+            ),
+            Mode::Mirror,
+            SafetyPolicy::new(DeletionPolicy::Permanent, Default::default()),
+        )
+        .unwrap();
+        app.apply(WorkerMessage::Finished {
+            generation: 1,
+            prepared: PreparedComparison::Ready(Box::new(plan)),
+        });
+
+        let text = sync_dialog_lines(&app, &Default::default())
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("permanently deleted old 2 B"));
+        assert!(!text.contains("protected old"));
+        assert!(text.contains("WARNING: permanent deletion cannot protect"));
+    }
+
+    #[test]
     fn completion_summary_uses_the_execute_report_counters() {
         let temporary = tempfile::tempdir().unwrap();
         let left = temporary.path().join("left");
@@ -1030,7 +1112,78 @@ mod tests {
             .join("\n");
         assert!(text
             .contains("Execution: completed 0 | skipped 0 | cancelled 0 | failed 0 | copied 0 B"));
+        assert_eq!(app_exit_code(&app, false), EXIT_SUCCESS);
         assert!(!app.rescan_pending());
+    }
+
+    #[test]
+    fn execution_outcomes_map_to_distinct_exit_codes() {
+        let empty_plan = Plan::automatic(
+            comparison(Vec::new(), Vec::new()),
+            Mode::Update,
+            SafetyPolicy::default(),
+        )
+        .unwrap();
+        let mut validation_failure = app_with_plan(empty_plan);
+        let (generation, _plan) = start_execution(&mut validation_failure);
+        validation_failure
+            .apply_execution_finished(generation, Err(String::from("injected validation failure")));
+        assert_eq!(
+            app_exit_code(&validation_failure, false),
+            EXIT_BEFORE_EXECUTION_FAILURE
+        );
+
+        let temporary = tempfile::tempdir().unwrap();
+        let left = temporary.path().join("left");
+        let right = temporary.path().join("right");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::create_dir(&right).unwrap();
+        std::fs::write(left.join("file"), b"contents").unwrap();
+        let plan = Plan::automatic(
+            litefilesync_core::compare(
+                &litefilesync_core::scan(&left).unwrap(),
+                &litefilesync_core::scan(&right).unwrap(),
+            ),
+            Mode::Update,
+            SafetyPolicy::default(),
+        )
+        .unwrap();
+        let mut cancelled = app_with_plan(plan);
+        let (generation, approved) = start_execution(&mut cancelled);
+        let cancellation = litefilesync_core::ExecutionCancellation::new();
+        cancellation.cancel();
+        let report = litefilesync_core::execute_with_cancellation(&approved, cancellation).unwrap();
+        cancelled.apply_execution_finished(generation, Ok(report));
+        assert_eq!(app_exit_code(&cancelled, false), EXIT_PARTIAL_EXECUTION);
+        assert!(!right.join("file").exists());
+
+        let temporary = tempfile::tempdir().unwrap();
+        let left = temporary.path().join("left");
+        let right = temporary.path().join("right");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::create_dir(&right).unwrap();
+        let conflict_plan = Plan::automatic(
+            Comparison {
+                left_root: std::fs::canonicalize(left).unwrap(),
+                right_root: std::fs::canonicalize(right).unwrap(),
+                options: CompareOptions::default(),
+                differences: vec![Diff::Conflict {
+                    left: entry("conflict", 1),
+                    right: entry("conflict", 2),
+                    reason: litefilesync_core::ConflictReason::ContentWithinTolerance,
+                }],
+                issues: Vec::new(),
+            },
+            Mode::Update,
+            SafetyPolicy::default(),
+        )
+        .unwrap();
+        let mut conflict = app_with_plan(conflict_plan);
+        let (generation, approved) = start_execution(&mut conflict);
+        let report = litefilesync_core::execute(&approved).unwrap();
+        conflict.apply_execution_finished(generation, Ok(report));
+        assert_eq!(app_exit_code(&conflict, false), EXIT_PARTIAL_EXECUTION);
+        assert_eq!(app_exit_code(&conflict, true), EXIT_INTERRUPTED);
     }
 
     #[test]
@@ -1106,7 +1259,13 @@ mod tests {
         assert!(text.contains("3 completed"));
         assert!(text.contains("1024 B copied"));
         assert!(text.contains("cancellation requested"));
-        assert!(text.contains("large/file"));
+        assert!(text.contains(
+            RelativePath::new("large/file")
+                .unwrap()
+                .as_path()
+                .to_string_lossy()
+                .as_ref()
+        ));
     }
 
     fn buffer_text(terminal: &Terminal<TestBackend>) -> String {

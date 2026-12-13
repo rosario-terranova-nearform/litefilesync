@@ -201,11 +201,18 @@ fn run_with_confirmation(
 
     if cancel::is_interrupted() || report.is_cancelled() {
         Ok(EXIT_INTERRUPTED)
-    } else if plan_has_conflicts(approved.plan()) || report.has_incomplete_actions() {
+    } else if has_partial_execution(approved.plan(), &report) {
         Ok(EXIT_PARTIAL_EXECUTION)
     } else {
         Ok(EXIT_SUCCESS)
     }
+}
+
+pub(crate) fn has_partial_execution(
+    plan: &Plan,
+    report: &litefilesync_core::ExecuteReport,
+) -> bool {
+    plan_has_conflicts(plan) || report.has_incomplete_actions()
 }
 
 fn plan_has_conflicts(plan: &Plan) -> bool {
