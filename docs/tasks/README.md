@@ -44,16 +44,16 @@ This directory contains 40 standalone implementation tasks for the first version
 | [LFS-028](LFS-028.md) | Implement the synchronization confirmation dialog | Complete |
 | [LFS-029](LFS-029.md) | Execute approved plans on a background worker | Complete |
 | [LFS-030](LFS-030.md) | Add completion summaries and error review | Complete |
-| [LFS-031](LFS-031.md) | Add TUI action and execution tests | Not started |
-| [LFS-032](LFS-032.md) | Document interactive synchronization workflows | Not started |
-| [LFS-033](LFS-033.md) | Implement ordered gitignore-style filter rules | Not started |
-| [LFS-034](LFS-034.md) | Integrate filters with scanning, planning and CLI options | Not started |
-| [LFS-035](LFS-035.md) | Add filter integration and edge-case tests | Not started |
-| [LFS-036](LFS-036.md) | Implement the TOML profile schema and storage | Not started |
-| [LFS-037](LFS-037.md) | Add profile CLI workflows and precedence | Not started |
-| [LFS-038](LFS-038.md) | Add profile and configuration tests | Not started |
-| [LFS-039](LFS-039.md) | Complete user and contributor documentation | Not started |
-| [LFS-040](LFS-040.md) | Run the final version 1 quality gate | Not started |
+| [LFS-031](LFS-031.md) | Add TUI action and execution tests | Complete |
+| [LFS-032](LFS-032.md) | Document interactive synchronization workflows | Complete |
+| [LFS-033](LFS-033.md) | Implement ordered gitignore-style filter rules | Complete |
+| [LFS-034](LFS-034.md) | Integrate filters with scanning, planning and CLI options | Complete |
+| [LFS-035](LFS-035.md) | Add filter integration and edge-case tests | Complete |
+| [LFS-036](LFS-036.md) | Implement the TOML profile schema and storage | Complete |
+| [LFS-037](LFS-037.md) | Add profile CLI workflows and precedence | Complete |
+| [LFS-038](LFS-038.md) | Add profile and configuration tests | Complete |
+| [LFS-039](LFS-039.md) | Complete user and contributor documentation | Complete |
+| [LFS-040](LFS-040.md) | Run the final version 1 quality gate | Complete |
 
 ## Global invariants
 

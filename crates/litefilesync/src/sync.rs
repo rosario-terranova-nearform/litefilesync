@@ -1,14 +1,13 @@
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::time::Duration;
 
 use anyhow::Context;
 use litefilesync_core::{
     compare_with_options_cancellable, execute_with_progress, scan_with_options, validate_roots,
-    CompareOptions, DeletionPolicy, Mode, PermanentDeletionApproval, Plan, SafetyPolicy,
-    ScanOptions, VersioningOptions,
+    DeletionPolicy, PermanentDeletionApproval, Plan, SafetyPolicy,
 };
 
-use crate::cli::{DeletionPolicyValue, SyncArgs};
+use crate::cli::SyncArgs;
+use crate::config::{Settings, SettingsInput};
 use crate::{cancel, output};
 
 const EXIT_SUCCESS: u8 = 0;
@@ -67,16 +66,29 @@ fn run_with_confirmation(
     writer: &mut impl Write,
     confirmation: &mut dyn Confirmation,
 ) -> anyhow::Result<u8> {
-    let roots = validate_roots(&arguments.left, &arguments.right).with_context(|| {
+    let explicit_roots = match (&arguments.left, &arguments.right) {
+        (Some(left), Some(right)) => Some((left.as_path(), right.as_path())),
+        _ => None,
+    };
+    let settings = Settings::resolve(&SettingsInput {
+        roots: explicit_roots,
+        profile: arguments.profile.profile.as_deref(),
+        mode: arguments.mode,
+        comparison: &arguments.comparison,
+        protection: &arguments.protection,
+        permanent_deletion: arguments.permanent_deletion,
+    })?;
+    let mode = settings
+        .mode
+        .context("sync requires --mode unless the profile stores a mode")?;
+    let roots = validate_roots(&settings.left, &settings.right).with_context(|| {
         format!(
             "cannot synchronize '{}' and '{}'",
-            arguments.left.display(),
-            arguments.right.display()
+            settings.left.display(),
+            settings.right.display()
         )
     })?;
-    let scan_options = ScanOptions {
-        cancellation: cancel::scan_cancellation(),
-    };
+    let scan_options = settings.scan_options(&roots, cancel::scan_cancellation())?;
     let left = scan_with_options(roots.left(), &scan_options, |_| {})
         .context("failed to scan the left root")?;
     let right = scan_with_options(roots.right(), &scan_options, |_| {})
@@ -87,11 +99,7 @@ fn run_with_confirmation(
     let comparison = compare_with_options_cancellable(
         &left,
         &right,
-        &CompareOptions {
-            mtime_tolerance: Duration::from_millis(arguments.comparison.mtime_tolerance_ms),
-            hash: arguments.comparison.hash,
-            case_sensitivity: arguments.comparison.case_sensitivity.into(),
-        },
+        &settings.compare,
         &cancel::scan_cancellation(),
     )?;
     if cancel::is_interrupted() {
@@ -104,27 +112,16 @@ fn run_with_confirmation(
         return Ok(EXIT_BEFORE_EXECUTION_FAILURE);
     }
 
-    let deletion_policy = if arguments.permanent_deletion {
-        DeletionPolicy::Permanent
-    } else {
-        match arguments.deletion_policy {
-            DeletionPolicyValue::Versioning => DeletionPolicy::Versioning,
-            DeletionPolicyValue::Trash => DeletionPolicy::Trash,
-        }
-    };
-    let versioning = VersioningOptions::new(
-        arguments.left_versioning_path.clone(),
-        arguments.right_versioning_path.clone(),
-    )
-    .context("invalid versioning configuration")?;
+    let deletion_policy = settings.deletion_policy;
     let plan = Plan::automatic(
         comparison,
-        Mode::from(arguments.mode),
-        SafetyPolicy::new(deletion_policy, versioning),
+        mode,
+        SafetyPolicy::new(deletion_policy, settings.versioning.clone()),
     )
     .context("failed to create a synchronization plan")?;
 
     output::write_plan(writer, &plan)
+        .and_then(|_| writeln!(writer, "{}", settings.describe()))
         .and_then(|_| writer.flush())
         .context("failed to write the synchronization plan")?;
 
@@ -263,21 +260,19 @@ mod tests {
 
     fn arguments(temporary: &TempDir) -> SyncArgs {
         SyncArgs {
-            left: temporary.path().join("left"),
-            right: temporary.path().join("right"),
-            mode: ModeValue::Mirror,
+            left: Some(temporary.path().join("left")),
+            right: Some(temporary.path().join("right")),
+            profile: crate::cli::ProfileArg { profile: None },
+            mode: Some(ModeValue::Mirror),
             comparison: ComparisonArgs {
-                hash: false,
-                mtime_tolerance_ms: 2_000,
-                case_sensitivity: CaseSensitivityValue::Sensitive,
+                case_sensitivity: Some(CaseSensitivityValue::Sensitive),
+                ..ComparisonArgs::default()
             },
             dry_run: false,
             yes: false,
-            deletion_policy: DeletionPolicyValue::Versioning,
+            protection: Default::default(),
             permanent_deletion: false,
             confirm_permanent_deletion: None,
-            left_versioning_path: None,
-            right_versioning_path: None,
         }
     }
 

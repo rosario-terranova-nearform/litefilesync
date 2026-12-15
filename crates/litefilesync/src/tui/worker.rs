@@ -4,9 +4,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use litefilesync_core::{
-    compare_with_options_cancellable, scan_with_options, validate_roots, CompareOptions,
-    Comparison, Error, Mode, Plan, SafetyPolicy, Scan, ScanCancellation, ScanOptions, ScanProgress,
-    ScanSide,
+    compare_with_options_cancellable, filters_ignore_case, scan_with_options, validate_roots,
+    CompareOptions, Comparison, Error, FilterSet, Mode, Plan, SafetyPolicy, Scan, ScanCancellation,
+    ScanOptions, ScanProgress, ScanSide,
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -68,6 +68,7 @@ struct WorkerConfig {
     left: PathBuf,
     right: PathBuf,
     options: CompareOptions,
+    filters: Vec<String>,
     mode: Mode,
     safety: SafetyPolicy,
 }
@@ -79,10 +80,12 @@ pub struct ScanWorker {
 }
 
 impl ScanWorker {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         left: PathBuf,
         right: PathBuf,
         options: CompareOptions,
+        filters: Vec<String>,
         mode: Mode,
         safety: SafetyPolicy,
         generation: u64,
@@ -94,6 +97,7 @@ impl ScanWorker {
             left,
             right,
             options,
+            filters,
             mode,
             safety,
         };
@@ -145,6 +149,7 @@ fn run_worker(
         left,
         right,
         options,
+        filters,
         mode,
         safety,
     } = config;
@@ -159,9 +164,26 @@ fn run_worker(
             Instant::now(),
         );
         let roots = validate_roots(&left, &right)?;
-        let left = scan_root(roots.left(), ScanSide::Left, &cancellation, &mut progress)?;
+        let filter = FilterSet::parse(
+            &filters,
+            filters_ignore_case(options.case_sensitivity, roots.left(), roots.right()),
+        )
+        .map_err(|error| Error::Io(std::io::Error::other(error)))?;
+        let left = scan_root(
+            roots.left(),
+            ScanSide::Left,
+            &cancellation,
+            &filter,
+            &mut progress,
+        )?;
         check_cancelled(&cancellation)?;
-        let right = scan_root(roots.right(), ScanSide::Right, &cancellation, &mut progress)?;
+        let right = scan_root(
+            roots.right(),
+            ScanSide::Right,
+            &cancellation,
+            &filter,
+            &mut progress,
+        )?;
         check_cancelled(&cancellation)?;
         progress.send_at(
             WorkerProgress {
@@ -208,10 +230,12 @@ fn scan_root(
     root: &std::path::Path,
     side: ScanSide,
     cancellation: &ScanCancellation,
+    filter: &FilterSet,
     progress: &mut ProgressCoalescer,
 ) -> Result<Scan, Error> {
     let options = ScanOptions {
         cancellation: cancellation.clone(),
+        filter: filter.clone(),
     };
     scan_with_options(root, &options, |scan| {
         progress.send_at(
@@ -328,6 +352,7 @@ mod tests {
             left,
             right.clone(),
             CompareOptions::default(),
+            Vec::new(),
             Mode::Update,
             SafetyPolicy::default(),
             1,
@@ -363,6 +388,7 @@ mod tests {
             left,
             right,
             CompareOptions::default(),
+            Vec::new(),
             Mode::Update,
             SafetyPolicy::default(),
             1,

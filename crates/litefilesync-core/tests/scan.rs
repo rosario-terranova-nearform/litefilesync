@@ -103,6 +103,7 @@ fn supports_preemptive_and_cooperative_cancellation() {
     cancelled.cancel();
     let options = ScanOptions {
         cancellation: cancelled,
+        ..ScanOptions::default()
     };
     let mut progress_called = false;
     let result = scan_with_options(&root, &options, |_| progress_called = true);
@@ -112,6 +113,7 @@ fn supports_preemptive_and_cooperative_cancellation() {
     let cancellation = ScanCancellation::new();
     let options = ScanOptions {
         cancellation: cancellation.clone(),
+        ..ScanOptions::default()
     };
     let result = scan_with_options(&root, &options, |progress| {
         if progress.entries == 1 {

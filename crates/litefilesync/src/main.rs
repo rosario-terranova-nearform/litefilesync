@@ -1,21 +1,22 @@
 mod cancel;
 mod cli;
+mod config;
 mod output;
 mod sync;
 mod tui;
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use litefilesync_core::{
-    compare_with_options_cancellable, scan_with_options, validate_roots, CompareOptions,
-    DeletionPolicy, SafetyPolicy, ScanOptions, VersioningOptions,
+    compare_with_options_cancellable, scan_with_options, validate_roots, Mode, SafetyPolicy,
 };
 
-use crate::cli::{Cli, Commands, CompareArgs, DeletionPolicyValue};
+use crate::cli::{Cli, Commands, CompareArgs, ProfileCommand, SaveArgs};
+use crate::config::{Settings, SettingsInput};
 
 const EXIT_NO_DIFFERENCES: u8 = 0;
 const EXIT_DIFFERENCES: u8 = 1;
@@ -47,53 +48,126 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
     match cli.command {
         Some(Commands::Compare(arguments)) => run_compare(&arguments),
         Some(Commands::Sync(arguments)) => sync::run(&arguments),
+        Some(Commands::Profile(ProfileCommand::Save(arguments))) => save_profile(&arguments),
         None => {
-            let (Some(left), Some(right)) = (cli.left, cli.right) else {
-                unreachable!("clap requires two roots when no subcommand is used")
+            let roots = match (&cli.left, &cli.right) {
+                (Some(left), Some(right)) => Some((left.as_path(), right.as_path())),
+                _ => None,
             };
-            let deletion_policy = if cli.permanent_deletion {
-                DeletionPolicy::Permanent
-            } else {
-                match cli.deletion_policy {
-                    DeletionPolicyValue::Versioning => DeletionPolicy::Versioning,
-                    DeletionPolicyValue::Trash => DeletionPolicy::Trash,
-                }
-            };
-            let versioning =
-                VersioningOptions::new(cli.left_versioning_path, cli.right_versioning_path)
-                    .context("invalid TUI versioning configuration")?;
+            if roots.is_none() && cli.profile.profile.is_none() {
+                Cli::command()
+                    .error(
+                        clap::error::ErrorKind::MissingRequiredArgument,
+                        "two roots or --profile <NAME> are required",
+                    )
+                    .exit();
+            }
+            let settings = Settings::resolve(&SettingsInput {
+                roots,
+                profile: cli.profile.profile.as_deref(),
+                mode: cli.mode,
+                comparison: &cli.comparison,
+                protection: &cli.protection,
+                permanent_deletion: cli.permanent_deletion,
+            })?;
+            let safety = SafetyPolicy::new(settings.deletion_policy, settings.versioning.clone());
             tui::run(
-                left,
-                right,
-                cli.mode.into(),
-                SafetyPolicy::new(deletion_policy, versioning),
+                settings.left.clone(),
+                settings.right.clone(),
+                settings.mode.unwrap_or(Mode::Update),
+                settings.compare.clone(),
+                settings.filters.clone(),
+                safety,
             )
         }
     }
 }
 
-fn run_compare(arguments: &CompareArgs) -> anyhow::Result<u8> {
-    let roots = validate_roots(&arguments.left, &arguments.right).with_context(|| {
+fn save_profile(arguments: &SaveArgs) -> anyhow::Result<u8> {
+    validate_roots(&arguments.left, &arguments.right).with_context(|| {
         format!(
-            "cannot compare '{}' and '{}'",
+            "cannot save a profile for '{}' and '{}'",
             arguments.left.display(),
             arguments.right.display()
         )
     })?;
-    let scan_options = ScanOptions {
-        cancellation: cancel::scan_cancellation(),
+    let absolute = |path: &Path| -> anyhow::Result<String> {
+        std::path::absolute(path)?
+            .into_os_string()
+            .into_string()
+            .map_err(|path| anyhow::anyhow!("profile paths must be UTF-8: {path:?}"))
     };
+    let settings = Settings::resolve_with(
+        &SettingsInput {
+            roots: Some((&arguments.left, &arguments.right)),
+            profile: None,
+            mode: arguments.mode,
+            comparison: &arguments.comparison,
+            protection: &arguments.protection,
+            permanent_deletion: false,
+        },
+        None,
+    )?;
+    let profile = config::Profile {
+        left: absolute(&arguments.left)?,
+        right: absolute(&arguments.right)?,
+        mode: arguments.mode,
+        hash: (arguments.comparison.hash || arguments.comparison.no_hash)
+            .then_some(settings.compare.hash),
+        mtime_tolerance_ms: arguments.comparison.mtime_tolerance_ms,
+        case_sensitivity: arguments.comparison.case_sensitivity,
+        delete_policy: arguments.protection.deletion_policy,
+        left_versioning_path: arguments
+            .protection
+            .left_versioning_path
+            .as_deref()
+            .map(absolute)
+            .transpose()?,
+        right_versioning_path: arguments
+            .protection
+            .right_versioning_path
+            .as_deref()
+            .map(absolute)
+            .transpose()?,
+        filters: settings.filters,
+    };
+    let path = config::profiles_path()?;
+    config::save_profile(&path, &arguments.name, profile, arguments.force)?;
+    println!("Saved profile '{}' to {}", arguments.name, path.display());
+    Ok(EXIT_NO_DIFFERENCES)
+}
+
+fn run_compare(arguments: &CompareArgs) -> anyhow::Result<u8> {
+    let roots = match (&arguments.left, &arguments.right) {
+        (Some(left), Some(right)) => Some((left.as_path(), right.as_path())),
+        _ => None,
+    };
+    let settings = Settings::resolve(&SettingsInput {
+        roots,
+        profile: arguments.profile.profile.as_deref(),
+        mode: None,
+        comparison: &arguments.comparison,
+        protection: &Default::default(),
+        permanent_deletion: false,
+    })?;
+    let roots = validate_roots(&settings.left, &settings.right).with_context(|| {
+        format!(
+            "cannot compare '{}' and '{}'",
+            settings.left.display(),
+            settings.right.display()
+        )
+    })?;
+    let scan_options = settings.scan_options(&roots, cancel::scan_cancellation())?;
     let left = scan_with_options(roots.left(), &scan_options, |_| {})
         .context("failed to scan the left root")?;
     let right = scan_with_options(roots.right(), &scan_options, |_| {})
         .context("failed to scan the right root")?;
-    let options = CompareOptions {
-        mtime_tolerance: Duration::from_millis(arguments.comparison.mtime_tolerance_ms),
-        hash: arguments.comparison.hash,
-        case_sensitivity: arguments.comparison.case_sensitivity.into(),
-    };
-    let comparison =
-        compare_with_options_cancellable(&left, &right, &options, &cancel::scan_cancellation())?;
+    let comparison = compare_with_options_cancellable(
+        &left,
+        &right,
+        &settings.compare,
+        &cancel::scan_cancellation(),
+    )?;
 
     let differences = comparison
         .differences

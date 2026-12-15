@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 blake3.workspace = true
+ignore.workspace = true
 thiserror.workspace = true
 trash.workspace = true
 walkdir.workspace = true

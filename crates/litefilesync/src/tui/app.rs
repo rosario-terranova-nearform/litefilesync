@@ -104,6 +104,8 @@ pub struct App {
     pub(super) options: CompareOptions,
     pub(super) mode: Mode,
     pub(super) safety: SafetyPolicy,
+    /// Persistent scan filters; changing them requires a fresh comparison.
+    pub(super) filters: Vec<String>,
     pub(super) view: View,
     pub(super) worker_status: WorkerStatus,
     pub(super) progress: Option<WorkerProgress>,
@@ -159,6 +161,7 @@ impl App {
             options,
             mode,
             safety,
+            filters: Vec::new(),
             view: View::Progress,
             worker_status: WorkerStatus::Running,
             progress: None,
@@ -180,6 +183,11 @@ impl App {
             execution_cancellation_requested: false,
             error_list: ExecutionErrorList::empty(),
         }
+    }
+
+    pub fn with_filters(mut self, filters: Vec<String>) -> Self {
+        self.filters = filters;
+        self
     }
 
     pub fn apply(&mut self, message: WorkerMessage) {
@@ -1424,5 +1432,200 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.input_mode(), InputMode::Normal);
         assert_eq!(key(&mut app, KeyCode::Char('q')), AppCommand::Quit);
+    }
+
+    fn all_row_types() -> Vec<(Diff, [Option<Action>; 4])> {
+        // Expected action after pressing h, l, d and Space from a fresh plan in
+        // update mode; `None` means the key is illegal and leaves the action alone.
+        let pair = |path| (entry(path), entry(path));
+        let (left, right) = pair("p");
+        vec![
+            (
+                Diff::LeftOnly { left: entry("p") },
+                [
+                    None,
+                    Some(Action::CopyToRight),
+                    Some(Action::DeleteLeft),
+                    Some(Action::Skip),
+                ],
+            ),
+            (
+                Diff::RightOnly { right: entry("p") },
+                [
+                    Some(Action::CopyToLeft),
+                    None,
+                    Some(Action::DeleteRight),
+                    Some(Action::Skip),
+                ],
+            ),
+            (
+                Diff::NewerLeft {
+                    left: left.clone(),
+                    right: right.clone(),
+                },
+                [
+                    Some(Action::CopyToLeft),
+                    Some(Action::CopyToRight),
+                    None,
+                    Some(Action::Skip),
+                ],
+            ),
+            (
+                Diff::NewerRight { left, right },
+                [
+                    Some(Action::CopyToLeft),
+                    Some(Action::CopyToRight),
+                    None,
+                    Some(Action::Skip),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_row_type_accepts_only_its_legal_actions() {
+        for (difference, expected) in all_row_types() {
+            for (code, expected) in [
+                KeyCode::Char('h'),
+                KeyCode::Char('l'),
+                KeyCode::Char('d'),
+                KeyCode::Char(' '),
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                let mut app = ready_app_with_differences(vec![difference.clone()], Mode::Update);
+                let initial = selected_action(&app);
+                key(&mut app, code);
+                assert_eq!(
+                    selected_action(&app),
+                    expected.unwrap_or(initial),
+                    "{difference:?} with {code:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unconfirmed_synchronization_input_never_reaches_the_executor() {
+        let mut app = ready_app(&["a"]);
+        for opening in [
+            KeyCode::Esc,
+            KeyCode::Enter,
+            KeyCode::Char('n'),
+            KeyCode::Char('x'),
+        ] {
+            key(&mut app, KeyCode::Char('s'));
+            assert_eq!(key(&mut app, opening), AppCommand::None);
+            assert_eq!(app.execution_status(), ExecutionStatus::Idle);
+        }
+        for code in [KeyCode::Char('q'), KeyCode::Char('c'), KeyCode::Tab] {
+            key(&mut app, KeyCode::Char('s'));
+            let command = key(&mut app, code);
+            assert!(!matches!(command, AppCommand::StartExecution { .. }));
+        }
+        assert_eq!(app.execution_status(), ExecutionStatus::Idle);
+    }
+
+    #[test]
+    fn permanent_dialog_rejects_wrong_tokens_and_cancels_without_execution() {
+        let safety = SafetyPolicy::new(DeletionPolicy::Permanent, Default::default());
+        for token in ["", "delete", "DELET", "DELETED", " DELETE"] {
+            let mut app = App::with_safety(
+                PathBuf::from("left"),
+                PathBuf::from("right"),
+                CompareOptions::default(),
+                Mode::Mirror,
+                safety.clone(),
+                1,
+            );
+            let comparison = Comparison {
+                left_root: PathBuf::from("left"),
+                right_root: PathBuf::from("right"),
+                options: CompareOptions::default(),
+                differences: vec![Diff::RightOnly { right: entry("a") }],
+                issues: Vec::new(),
+            };
+            let plan = Plan::automatic(comparison, Mode::Mirror, safety.clone()).unwrap();
+            app.apply(WorkerMessage::Finished {
+                generation: 1,
+                prepared: PreparedComparison::Ready(Box::new(plan)),
+            });
+            key(&mut app, KeyCode::Char('s'));
+            for character in token.chars() {
+                key(&mut app, KeyCode::Char(character));
+            }
+            assert_eq!(
+                key(&mut app, KeyCode::Char('y')),
+                AppCommand::None,
+                "{token:?}"
+            );
+            assert_eq!(app.execution_status(), ExecutionStatus::Idle);
+            assert!(
+                matches!(app.dialog(), Some(Dialog::Synchronize(dialog)) if dialog.error.is_some())
+            );
+            assert_eq!(key(&mut app, KeyCode::Esc), AppCommand::None);
+            assert!(app.dialog().is_none());
+        }
+    }
+
+    #[test]
+    fn fake_execution_worker_messages_respect_generation_and_terminal_state() {
+        let mut app = ready_app(&["a"]);
+        key(&mut app, KeyCode::Char('s'));
+        let AppCommand::StartExecution { generation, .. } = key(&mut app, KeyCode::Char('y'))
+        else {
+            panic!("confirmation should start execution");
+        };
+        let progress = |processed| ExecutionProgress {
+            phase: litefilesync_core::ExecutionPhase::Copying,
+            current_path: None,
+            total_actions: 5,
+            processed_actions: processed,
+            completed_actions: processed,
+            copied_bytes: 0,
+        };
+
+        app.apply_execution_progress(generation, progress(2));
+        app.apply_execution_progress(generation + 1, progress(4));
+        assert_eq!(app.execution_progress().unwrap().processed_actions, 2);
+
+        // Cancellation is cooperative: the flag is set, the run stays active.
+        app.request_execution_cancellation();
+        assert!(app.execution_cancellation_requested());
+        assert_eq!(app.execution_status(), ExecutionStatus::Running);
+
+        app.apply_execution_finished(generation + 1, Ok(empty_report()));
+        assert_eq!(app.execution_status(), ExecutionStatus::Running);
+        app.apply_execution_finished(generation, Ok(empty_report()));
+        assert_eq!(app.execution_status(), ExecutionStatus::Finished);
+        assert!(!app.execution_cancellation_requested());
+
+        // Late messages cannot rewrite a finished run.
+        app.apply_execution_progress(generation, progress(5));
+        assert_eq!(app.execution_progress().unwrap().processed_actions, 2);
+        app.apply_execution_finished(generation, Err(String::from("late")));
+        assert_eq!(app.execution_status(), ExecutionStatus::Finished);
+        assert!(app.execution_error().is_none());
+    }
+
+    #[test]
+    fn failed_execution_validation_is_retained_and_quit_during_execution_confirms() {
+        let mut app = ready_app(&["a"]);
+        key(&mut app, KeyCode::Char('s'));
+        let AppCommand::StartExecution { generation, .. } = key(&mut app, KeyCode::Char('y'))
+        else {
+            panic!("confirmation should start execution");
+        };
+        assert_eq!(key(&mut app, KeyCode::Char('q')), AppCommand::None);
+        assert!(matches!(app.dialog(), Some(Dialog::Confirm(_))));
+        assert_eq!(key(&mut app, KeyCode::Char('n')), AppCommand::None);
+        assert!(!app.execution_cancellation_requested());
+
+        app.apply_execution_finished(generation, Err(String::from("validation failed")));
+        assert_eq!(app.execution_status(), ExecutionStatus::Failed);
+        assert_eq!(app.execution_error(), Some("validation failed"));
+        assert!(app.plan().is_some());
+        assert!(!app.rescan_pending());
     }
 }

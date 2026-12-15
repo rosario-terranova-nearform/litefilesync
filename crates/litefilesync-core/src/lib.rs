@@ -5,6 +5,7 @@ pub mod compare;
 pub mod entry;
 pub mod error;
 pub mod execute;
+pub mod filter;
 pub mod plan;
 pub mod scan;
 
@@ -23,6 +24,7 @@ pub use execute::{
     ActionExecutor, ActionResult, ActionStatus, ExecuteError, ExecuteReport, ExecutionCancellation,
     ExecutionEvent, ExecutionPhase, ExecutionProgress, ExecutionWorker,
 };
+pub use filter::{filters_ignore_case, FilterError, FilterSet};
 pub use plan::{
     automatic_action, Action, ActionOrigin, ApprovedPlan, CountBytes, DeletionPolicy, DiffId, Mode,
     PermanentDeletionApproval, Plan, PlanAssociations, PlanError, PlanItem, PlanItemId,

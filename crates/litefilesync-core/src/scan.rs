@@ -9,8 +9,8 @@ use std::sync::{
 use walkdir::WalkDir;
 
 use crate::{
-    Entry, EntryKind, Error, IssueSeverity, PortablePermissions, RelativePath, Scan, ScanIssue,
-    ScanIssueKind,
+    Entry, EntryKind, Error, FilterSet, IssueSeverity, PortablePermissions, RelativePath, Scan,
+    ScanIssue, ScanIssueKind,
 };
 
 /// A pair of canonical, existing directory roots that is safe to compare.
@@ -103,10 +103,12 @@ impl ScanCancellation {
     }
 }
 
-/// Options shared by scans. Persistent filters will extend these options later.
+/// Options shared by scans.
 #[derive(Clone, Debug, Default)]
 pub struct ScanOptions {
     pub cancellation: ScanCancellation,
+    /// Excluded entries are omitted from the scan, so they can never be planned.
+    pub filter: FilterSet,
 }
 
 /// A snapshot of scanner progress.
@@ -155,24 +157,37 @@ where
     };
     let mut issue_count = 0_u64;
 
-    for (index, item) in WalkDir::new(&root)
+    let filter = &options.filter;
+    let mut walker = WalkDir::new(&root)
         .follow_links(false)
         .min_depth(1)
         .sort_by_file_name()
-        .into_iter()
-        .enumerate()
-    {
+        .into_iter();
+    let mut index = 0_usize;
+    while let Some(item) = walker.next() {
+        index += 1;
         if cancellation.is_cancelled() {
             return Err(Error::ScanCancelled);
         }
 
-        let visited = (index + 1) as u64;
+        let visited = index as u64;
         let current_path;
 
         match item {
             Ok(item) => {
                 let relative = relative_path(&root, item.path())?;
                 current_path = Some(relative.clone());
+                if filter.is_excluded(&relative, item.file_type().is_dir()) {
+                    if item.file_type().is_dir() && filter.can_prune(&relative) {
+                        walker.skip_current_dir();
+                    }
+                    report_progress(ScanProgress {
+                        current_path,
+                        entries: visited,
+                        issues: issue_count,
+                    });
+                    continue;
+                }
                 let metadata = match fs::symlink_metadata(item.path()) {
                     Ok(metadata) => metadata,
                     Err(error) => {
@@ -275,6 +290,16 @@ where
                 if let Some(path) = path {
                     let relative = relative_path(&root, &path)?;
                     current_path = Some(relative.clone());
+                    // Ignore only errors in completely excluded subtrees: a later
+                    // negated rule could otherwise re-include an unreadable descendant.
+                    if filter.can_prune(&relative) && filter.is_excluded(&relative, false) {
+                        report_progress(ScanProgress {
+                            current_path,
+                            entries: visited,
+                            issues: issue_count,
+                        });
+                        continue;
+                    }
                     push_issue(
                         &mut scan,
                         &mut issue_count,

@@ -33,11 +33,17 @@ const EXIT_BEFORE_EXECUTION_FAILURE: u8 = 3;
 const EXIT_PARTIAL_EXECUTION: u8 = 4;
 const EXIT_INTERRUPTED: u8 = 130;
 
-pub fn run(left: PathBuf, right: PathBuf, mode: Mode, safety: SafetyPolicy) -> anyhow::Result<u8> {
+pub fn run(
+    left: PathBuf,
+    right: PathBuf,
+    mode: Mode,
+    options: CompareOptions,
+    filters: Vec<String>,
+    safety: SafetyPolicy,
+) -> anyhow::Result<u8> {
     let mut terminal_guard = TerminalGuard::enter().context("failed to initialize the terminal")?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend).context("failed to create the terminal backend")?;
-    let options = CompareOptions::default();
     let generation = 1;
     let mut app = App::with_safety(
         left.clone(),
@@ -46,11 +52,13 @@ pub fn run(left: PathBuf, right: PathBuf, mode: Mode, safety: SafetyPolicy) -> a
         mode,
         safety.clone(),
         generation,
-    );
+    )
+    .with_filters(filters.clone());
     let mut worker = ScanWorker::spawn(
         left,
         right,
         options,
+        filters,
         mode,
         safety,
         generation,
@@ -297,6 +305,7 @@ fn restart_worker(app: &mut App, worker: &mut ScanWorker) -> anyhow::Result<()> 
         app.left.clone(),
         app.right.clone(),
         app.options.clone(),
+        app.filters.clone(),
         app.mode,
         app.safety.clone(),
         generation,
@@ -336,12 +345,13 @@ fn draw(frame: &mut Frame, app: &mut App) {
         Line::from(format!("Left:  {}", app.left.to_string_lossy())),
         Line::from(format!("Right: {}", app.right.to_string_lossy())),
         Line::from(format!(
-            "Mode: {:?} | deletion={:?} | hash={} case={:?} mtime={}ms",
+            "Mode: {:?} | deletion={:?} | hash={} case={:?} mtime={}ms filters={}",
             app.mode,
             app.safety.deletion_policy(),
             app.options.hash,
             app.options.case_sensitivity,
-            app.options.mtime_tolerance.as_millis()
+            app.options.mtime_tolerance.as_millis(),
+            app.filters.len()
         )),
     ]);
     frame.render_widget(header, chunks[0]);
@@ -674,6 +684,13 @@ fn sync_dialog_lines(app: &App, dialog: &app::SyncDialog) -> Vec<Line<'static>> 
             "Mode: {:?} | Deletion policy: {:?}",
             plan.mode(),
             policy
+        )),
+        Line::from(format!(
+            "Compare: hash={} case={:?} mtime={}ms | Persistent filters: {}",
+            app.options.hash,
+            app.options.case_sensitivity,
+            app.options.mtime_tolerance.as_millis(),
+            app.filters.len()
         )),
         Line::from(format!(
             "Copies ->: {} ({} B) | <-: {} ({} B)",
@@ -1266,6 +1283,58 @@ mod tests {
                 .to_string_lossy()
                 .as_ref()
         ));
+    }
+
+    #[test]
+    fn override_markers_are_rendered_in_the_comparison_buffer() {
+        let mut app = app_with_plan(
+            Plan::automatic(
+                comparison(
+                    vec![Diff::LeftOnly {
+                        left: entry("orphan", 1),
+                    }],
+                    Vec::new(),
+                ),
+                Mode::Update,
+                SafetyPolicy::default(),
+            )
+            .unwrap(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(!buffer_text(&terminal).contains("*del-L"));
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+        ));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(buffer_text(&terminal).contains("*del-L"));
+    }
+
+    #[test]
+    fn execution_error_view_is_rendered_after_completion() {
+        let mut app = app_with_plan(
+            Plan::automatic(
+                comparison(
+                    vec![Diff::LeftOnly {
+                        left: entry("missing-source", 1),
+                    }],
+                    Vec::new(),
+                ),
+                Mode::Update,
+                SafetyPolicy::default(),
+            )
+            .unwrap(),
+        );
+        let (generation, plan) = start_execution(&mut app);
+        // The comparison roots do not exist, so execution fails validation.
+        let result = litefilesync_core::execute(&plan).map_err(|error| error.to_string());
+        assert!(result.is_err());
+        app.apply_execution_finished(generation, result);
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(buffer_text(&terminal).contains("Execution validation failed"));
     }
 
     fn buffer_text(terminal: &Terminal<TestBackend>) -> String {

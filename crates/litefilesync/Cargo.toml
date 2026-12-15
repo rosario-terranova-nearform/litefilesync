@@ -14,9 +14,13 @@ anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 ctrlc.workspace = true
+directories.workspace = true
 litefilesync-core = { path = "../litefilesync-core" }
 ratatui.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 filetime.workspace = true
-tempfile.workspace = true
+toml.workspace = true

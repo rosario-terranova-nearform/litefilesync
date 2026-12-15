@@ -8,9 +8,9 @@ This file contains only agent workflow and engineering guidance. Avoid duplicati
 
 ## Project status
 
-`LFS-001` through `LFS-030` are complete. The workspace includes scanning and comparison, the `compare` and `sync` CLI commands, automatic and editable plans, explicit approval, ordered cancellable execution, and approval-gated protection, copy and deletion primitives. The interactive TUI provides a virtualized comparison list, validated action editing, override-aware mode changes and rescanning, explicit synchronization confirmation, background execution with controlled cancellation, and retained completion and error reviews. Additional TUI action/execution tests and final interactive workflow documentation remain separate tasks.
+`LFS-001` through `LFS-040` are complete and version 1 is feature complete. The workspace provides scanning and comparison, ordered gitignore-style filters, the `compare`, `sync` and `profile save` commands, TOML profiles with `CLI > profile > default` precedence, automatic and editable plans, explicit approval, ordered cancellable execution, protection, copy and deletion primitives, and the interactive TUI.
 
-Do not claim that user-facing commands or features work until the relevant implementation exists. `LFS-031` is the next implementation task.
+Do not add features excluded from version 1. Keep the README, this file and the tests consistent with any behavior change.
 
 ## Project constraints
 

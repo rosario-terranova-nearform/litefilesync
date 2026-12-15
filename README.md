@@ -1,14 +1,24 @@
 # litefilesync
 
-`litefilesync` is a planned open source Rust tool for comparing and synchronizing two local directory trees. It provides both a scriptable CLI and a terminal user interface built with `ratatui` and `crossterm`.
+`litefilesync` is an open source Rust tool for comparing and synchronizing two local directory trees. It provides both a scriptable CLI and a terminal user interface built with `ratatui` and `crossterm`.
 
 Its workflow is inspired by the compare, review and synchronize workflow popularized by FreeFileSync, but `litefilesync` is an independent, clean-room implementation. FreeFileSync source code is neither used nor consulted.
 
 ## Project status
 
-The project is in early implementation. The Cargo workspace, core data model, non-destructive recursive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison and case-sensitivity policies exist. The `compare` and `sync` CLI commands are implemented, including dry runs, confirmation and ordered, cancellable execution. The core generates mirror and update plans, validates overrides and approval, and enforces its copy, data-protection and deletion safeguards. The interactive TUI provides a virtualized two-panel comparison list, navigation, display filtering, validated action editing, override-aware mode changes and rescanning, explicit synchronization confirmation, background execution with controlled cancellation, and retained completion and error reviews. Additional TUI state tests and final workflow documentation are tracked separately. This README describes both implemented behavior and the remaining version 1 plan.
+Version 1 is feature complete. The workspace provides recursive non-destructive scanning, size-and-mtime comparison, optional streamed BLAKE3 comparison, case-sensitivity policies, ordered gitignore-style filters, mirror and update planning with validated overrides, explicit approval, protected atomic execution, the `compare`, `sync` and `profile save` commands, the interactive TUI, and versioned TOML profiles. This README describes the implemented behavior.
 
 Implementation is tracked through 40 standalone English tasks in [`docs/tasks`](docs/tasks/README.md).
+
+## Installation and building
+
+`litefilesync` is built from source with a stable Rust toolchain.
+
+```sh
+cargo build --release          # binary at target/release/litefilesync
+cargo install --path crates/litefilesync
+cargo test --workspace
+```
 
 ## Goals
 
@@ -44,7 +54,7 @@ The core types leave room for future synchronization modes and additional operat
 
 ## Architecture
 
-The Cargo workspace contains two packages. The planned module layout is:
+The Cargo workspace contains two packages. The module layout is:
 
 ```text
 litefilesync/
@@ -97,7 +107,7 @@ The binary package contains:
 - `clap` argument parsing and command dispatch.
 - Human-readable comparison and plan output.
 - Exit-code handling.
-- TOML profile loading and saving.
+- TOML profile loading, saving and `CLI > profile > default` resolution (`config.rs`).
 - The `ratatui` and `crossterm` terminal interface.
 - Worker management for nonblocking scans and execution.
 
@@ -335,9 +345,9 @@ Output contains every non-equal difference and every scan or comparison issue in
 
 Special files are reported but never copied or deleted. Internal symlinks are not followed. When automatic case detection is unavailable, ambiguous case-only pairs are conflicts rather than potential copies or deletions. The command never constructs a synchronization plan or modifies either tree.
 
-## Synchronization CLI and planned workflows
+## Synchronization CLI
 
-The `sync` command and interactive TUI are implemented. Profile workflows and persistent filters remain planned.
+The `clap` help output (`litefilesync --help`, `litefilesync sync --help`) is the authoritative option reference.
 
 ```sh
 # Open the TUI, using update mode by default
@@ -374,21 +384,36 @@ litefilesync sync <left> <right> --mode mirror --yes
 litefilesync sync <left> <right> --mode mirror --yes \
   --permanent-deletion --confirm-permanent-deletion DELETE
 
-# Load roots and options from a profile (planned)
+# Exclude build output but keep one file, using repeated ordered rules
+litefilesync sync <left> <right> --mode update --dry-run \
+  --filter 'target/' --filter '!target/keep.txt'
+
+# Load roots and options from a profile
 litefilesync --profile work
 litefilesync compare --profile work
 litefilesync sync --profile work --yes
 
 # Save or replace a profile explicitly
-litefilesync profile save ...
-litefilesync profile save ... --force
+litefilesync profile save work <left> <right> --mode update --filter '*.tmp'
+litefilesync profile save work <left> <right> --mode mirror --force
 ```
 
-For positional roots, `sync --mode` is required. A profile will supply the mode when profile loading is implemented. Combining `--profile` with positional roots will be rejected.
+For positional roots, `sync --mode` is required. A profile can supply the mode; `sync --profile` without a stored or CLI mode fails before scanning. Combining `--profile` with positional roots is a usage error.
 
-The implemented `sync` options include `--hash`, `--mtime-tolerance-ms`, `--case`, `--deletion-policy versioning|trash`, `--left-versioning-path` and `--right-versioning-path`. TUI startup accepts `--mode`, `--deletion-policy versioning|trash`, `--permanent-deletion` and both per-root versioning paths. Versioning paths must be absolute. The default deletion policy is versioning. Permanent deletion still requires the interactive TUI confirmation flow described below and cannot be selected from within its confirmation dialog. The implemented `clap` help output is the authoritative option reference. Filters and profiles remain planned.
+Shared options for `compare`, `sync`, the TUI and `profile save`: `--hash` (and `--no-hash` to override a profile), `--mtime-tolerance-ms`, `--case auto|sensitive|insensitive`, `--filter <PATTERN>` and `--filter-file <PATH>` (both repeatable), `--deletion-policy versioning|trash`, `--left-versioning-path` and `--right-versioning-path`. `sync` and the TUI additionally accept `--permanent-deletion`; `sync` also accepts `--dry-run`, `--yes` and `--confirm-permanent-deletion DELETE`. Versioning paths must be absolute. The default deletion policy is versioning. `--permanent-deletion`, `--yes` and `--confirm-permanent-deletion` are not accepted by `profile save`.
 
 Without `--dry-run` or `--yes`, confirmation requires an interactive stdin and stderr. Empty or unrecognized answers decline. Noninteractive execution without `--yes` exits with code `5` before approval or filesystem changes. Permanent deletion uses the separate `--permanent-deletion` opt-in. Interactive use additionally prompts for the exact token `DELETE`; noninteractive use requires `--confirm-permanent-deletion DELETE` even when `--yes` is present. Permanent deletion cannot be stored in a profile.
+
+### Cron and scripts
+
+`--yes` preauthorizes the plan that is printed first, so use it only with protected deletion and review the log. Prefer versioning, keep `--mode update` unless a strict mirror is intended, and check the exit code (see [Exit codes](#exit-codes)).
+
+```sh
+# Nightly update of a saved profile; backups are kept beside the target root
+0 2 * * * /usr/local/bin/litefilesync sync --profile nightly --yes >> "$HOME/litefilesync.log" 2>&1
+```
+
+Backups are never pruned automatically, so schedule your own retention review.
 
 ### CLI output
 
@@ -463,6 +488,20 @@ Printable characters entered while filtering become part of the query, including
 
 Comparison progress reports the current phase, relative path, scanned entry count and issue count. Repeated `c` presses queue only one replacement comparison. The previous worker must finish cancellation before the new one starts, and stale worker messages are ignored. Previous results remain visible and navigable while the replacement comparison runs, but plan edits are locked until it finishes. Structural scan or hash issues are displayed and prevent planning and synchronization for that comparison. Terminal state is restored on normal exit and application errors after any active execution worker has terminated.
 
+### Interactive workflows
+
+**Review.** Start the TUI, wait for the comparison, and move with `j`/`k` or the arrow keys. Press `a` to include equal rows and `/` to narrow the display. The status area shows the cached plan totals, which are unaffected by display filtering.
+
+**Override.** Select a row and press `h` or `l` to force a copy direction, `d` to delete a one-sided entry, `Space` to skip, or `r` to restore the proposed action. Illegal keys leave the plan unchanged and explain why. Overridden actions are marked with `*`. Press `m` to switch between update and mirror; if overrides exist you must confirm that they are discarded.
+
+**Confirm.** Press `s`. The dialog lists both roots, mode, compare options, persistent filter count, deletion policy, copy, replacement and deletion totals, conflicts, skips, overrides and versioning destinations. Nothing has been touched yet. Only `y` approves (after typing `DELETE` for permanent deletion); `n`, `Esc` and `Enter` cancel. Every destructive workflow therefore passes through this displayed plan and an explicit approval.
+
+**Cancel.** During execution editing is locked. `q` (after confirmation) or `Ctrl-C` requests cooperative cancellation: the active action finishes or cleans up, no new action starts, and the process exits with code `4` (`q`) or `130` (`Ctrl-C`). After a run, press `e` to review per-action errors and `c` to start a confirmed fresh comparison.
+
+### Display filter versus persistent filters
+
+The `/` filter is a case-insensitive, display-only substring filter. It never changes the plan, totals or approved work, and it is cleared with `Esc`. Persistent filters (`--filter`, `--filter-file` or a profile's `filters`) are different: they are applied while scanning, so excluded entries are absent from the comparison and can never be copied or deleted. They are fixed for a TUI session; start a new session or save a profile to change them.
+
 ## Filters
 
 Persistent filters use one ordered gitignore-style rule list:
@@ -473,22 +512,22 @@ target/
 !keep.tmp
 ```
 
-- `pattern` excludes matching entries.
-- `!pattern` re-includes matching entries.
-- Rules apply identically to both roots.
-- Patterns are root-relative and use `/` as the logical separator.
-- Excluded entries produce no copies or deletions.
-- Errors inside completely excluded subtrees do not block synchronization.
-- Negated descendants remain discoverable where required by the rules.
-- `.gitignore`, global Git excludes and hidden-file rules are never read implicitly.
+- `pattern` excludes matching entries and `!pattern` re-includes them. The last matching rule wins; there is no separate whitelist precedence.
+- A rule matches an entry when it matches the entry itself or any of its ancestor directories, so `target/` excludes everything beneath `target`. A later negated rule such as `!target/keep.txt` can re-include a descendant.
+- Rules apply identically to both roots and are root-relative with `/` as the logical separator. A leading `/` anchors a pattern, a trailing `/` matches directories only, and `*`, `?`, `[...]` and `**` follow gitignore glob rules.
+- Blank lines and lines starting with `#` are ignored. Invalid patterns fail before scanning.
+- Excluded entries produce no copies or deletions, and excluded destination data is never touched.
+- An excluded directory is not traversed when no later negated rule could re-include a descendant. Read errors inside such completely excluded subtrees do not block synchronization. If a later negation prevents pruning, an unreadable directory still blocks synchronization.
+- Matching is case-sensitive unless the effective case policy is known to be case-insensitive (`--case insensitive`, or `auto` on a volume that reports it). No Unicode normalization is applied.
+- `.gitignore`, global Git excludes and hidden-file rules are never read or applied implicitly.
 
-The CLI supports repeated `--filter <PATTERN>` options and `--filter-file <PATH>`.
+The CLI supports repeated `--filter <PATTERN>` options and repeated `--filter-file <PATH>`. Rules from filter files come first (in the order given), followed by `--filter` rules. Supplying any CLI filter replaces the filters of a loaded profile.
 
 Changing persistent filters requires a fresh scan. This is separate from the TUI `/` display filter.
 
 ## Profiles
 
-Profiles live in a platform-appropriate `profiles.toml` file and use a versioned schema:
+Profiles live in `profiles.toml` inside the platform configuration directory (for example `~/.config/litefilesync` on Linux, `~/Library/Application Support/litefilesync` on macOS and `%APPDATA%\litefilesync\config` on Windows). Set `LITEFILESYNC_CONFIG_DIR` to use another directory. The schema is versioned:
 
 ```toml
 schema_version = 1
@@ -501,6 +540,8 @@ hash = false
 mtime_tolerance_ms = 2000
 case_sensitivity = "auto"
 delete_policy = "versioning"
+left_versioning_path = "/absolute/backups/left"
+right_versioning_path = "/absolute/backups/right"
 filters = [
   "target/",
   "*.tmp",
@@ -508,17 +549,17 @@ filters = [
 ]
 ```
 
-Profile rules:
+Only `left` and `right` are required. Profile rules:
 
-- Roots and configured versioning paths must be absolute.
+- Roots and configured versioning paths must be absolute, and backup paths must not overlap each other or either root.
 - Profile paths must be UTF-8. Direct CLI paths still support non-UTF-8 values.
-- Filters are stored inline, making profiles self-contained.
-- Unknown fields and unsupported schema versions are errors.
-- Non-root options use `CLI > profile > default` precedence.
+- Filters are stored inline, making profiles self-contained; `profile save --filter-file` copies the rules into the file.
+- Unknown fields, unsupported schema versions, invalid policies and invalid filters are errors reported before scanning or synchronization.
+- `delete_policy` is `versioning` or `trash`. Permanent deletion and `--yes` have no profile field and cannot be persisted.
+- Non-root options use `CLI > profile > default` precedence. A CLI `--filter` or `--filter-file` replaces the profile's filter list, and `--no-hash` overrides `hash = true`.
 - Positional roots cannot be combined with `--profile`.
-- Existing profiles are overwritten only with `--force`.
-- `--yes` and permanent deletion cannot be persisted.
-- Saving a profile never executes synchronization.
+- `profile save` stores roots as absolute paths, refuses to replace an existing profile unless `--force` is given, writes the file through a temporary file and a rename, and never executes synchronization.
+- `sync` prints a `SETTINGS` line (profile name, hash, tolerance, case policy, filter count) with the plan, and the TUI header and confirmation dialog show the same effective values.
 
 ## Exit codes
 
@@ -533,6 +574,16 @@ Profile rules:
 | `130` | Interrupted with Ctrl-C |
 
 Intentional update-mode skips do not cause exit code `4`. An unresolved conflict does.
+
+## Recovery and limitations
+
+- **Versioning layout and retention.** Replaced and deleted data is moved under `<target-root-name>.litefilesync-backup/<UTC-timestamp>-<pid>/<original-relative-path>` beside each root (or the configured path). To recover a file, copy it back from the newest run directory that contains it. Backups are never pruned; delete old run directories yourself.
+- **Atomicity.** Copies become visible through a final rename. The backup-and-replace sequence is not one atomic transaction, and there is no global rollback.
+- **Power loss.** Temporary file contents are flushed, but directory and metadata durability are best effort and platform dependent.
+- **Concurrent writers.** Snapshot revalidation is best effort. Without `--hash`, a change that preserves size and mtime can go unnoticed.
+- **Crash leftovers.** Temporary files left by a crash are never removed automatically. They appear as ordinary entries in the next scan and need reviewed approval to delete.
+- **Filter case handling.** See [Filters](#filters): filters follow the effective case policy and apply no Unicode normalization.
+- **Version 1 exclusions.** See [Non-goals](#non-goals-for-version-1): there is no stateful bidirectional synchronization, rename detection, remote storage or automatic conflict resolution. Manual opposite-direction copies are one-off row overrides, not a bidirectional algorithm.
 
 ## Performance and scale
 
@@ -588,6 +639,10 @@ Integration tests use temporary directory trees and cover:
 - Virtualization with at least 500,000 synthetic rows.
 
 Tests that require privileges or desktop services are conditional. Destructive tests use versioning rather than requiring a real system trash.
+
+### Contributing
+
+Read [`AGENTS.md`](AGENTS.md) and the task files before changing behavior. Keep the one-way dependency `litefilesync` to `litefilesync-core`, write code, comments and documentation in English, keep the safety guarantees above intact, and run the three verification commands before submitting a change. This is a clean-room project: do not use or consult FreeFileSync source code.
 
 ## License
 
