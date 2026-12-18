@@ -547,7 +547,7 @@ impl ComparisonList {
         Some(visible_index)
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn render(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let view = if self.show_all { "all" } else { "non-equal" };
         let title = if self.filter.is_empty() {
             format!(

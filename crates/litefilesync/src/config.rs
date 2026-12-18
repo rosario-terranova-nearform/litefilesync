@@ -208,7 +208,7 @@ pub struct SettingsInput<'a> {
 
 impl Settings {
     /// Resolves settings, reading `profiles.toml` only when a profile is named.
-    pub fn resolve(input: &SettingsInput) -> anyhow::Result<Self> {
+    pub fn resolve(input: &SettingsInput<'_>) -> anyhow::Result<Self> {
         let profile = match input.profile {
             Some(name) => Some((name, load_profile(&profiles_path()?, name)?)),
             None => None,
@@ -217,7 +217,7 @@ impl Settings {
     }
 
     pub fn resolve_with(
-        input: &SettingsInput,
+        input: &SettingsInput<'_>,
         profile: Option<(&str, Profile)>,
     ) -> anyhow::Result<Self> {
         let name = profile.as_ref().map(|(name, _)| (*name).to_owned());

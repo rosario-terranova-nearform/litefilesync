@@ -767,7 +767,7 @@ impl App {
         self.plan().is_some_and(|plan| plan.summary().overrides > 0)
     }
 
-    pub fn render_execution_errors(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn render_execution_errors(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let prepared = &self.prepared;
         let report = &self.execution_report;
         let error_list = &mut self.error_list;

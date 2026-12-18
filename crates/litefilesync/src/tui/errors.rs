@@ -100,13 +100,19 @@ impl ExecutionErrorList {
         self.offset.min(end)..end
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, plan: &Plan, report: &ExecuteReport) {
+    pub fn render(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        plan: &Plan,
+        report: &ExecuteReport,
+    ) {
         self.render_results(frame, area, plan, report.results());
     }
 
     fn render_results(
         &mut self,
-        frame: &mut Frame,
+        frame: &mut Frame<'_>,
         area: Rect,
         plan: &Plan,
         results: &[ActionResult],

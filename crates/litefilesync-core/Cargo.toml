@@ -4,6 +4,10 @@ description = "Core filesystem comparison and synchronization logic for litefile
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 name = "litefilesync_core"

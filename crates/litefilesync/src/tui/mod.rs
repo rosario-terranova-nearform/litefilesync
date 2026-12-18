@@ -314,7 +314,7 @@ fn restart_worker(app: &mut App, worker: &mut ScanWorker) -> anyhow::Result<()> 
     Ok(())
 }
 
-fn draw(frame: &mut Frame, app: &mut App) {
+fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let scan_active = app.worker_status == WorkerStatus::Running;
     let execution_active = app.execution_status() == ExecutionStatus::Running;
     let show_activity = scan_active || execution_active;
@@ -417,7 +417,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
-fn draw_comparison(frame: &mut Frame, app: &mut App, area: Rect) {
+fn draw_comparison(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let issue_height = if app.issues().is_empty() {
         0
     } else {
@@ -641,7 +641,7 @@ fn status_lines(app: &App) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_dialog(frame: &mut Frame, app: &App, dialog: &Dialog) {
+fn draw_dialog(frame: &mut Frame<'_>, app: &App, dialog: &Dialog) {
     let area = centered_rect(90, 90, frame.area());
     let lines = match dialog {
         Dialog::Confirm(dialog) => vec![
@@ -780,7 +780,7 @@ fn versioning_destination(configured: Option<&Path>, root: &Path) -> String {
         .unwrap_or_else(|| String::from("<unavailable for this root>"))
 }
 
-fn draw_help(frame: &mut Frame) {
+fn draw_help(frame: &mut Frame<'_>) {
     let area = centered_rect(85, 90, frame.area());
     let help = Paragraph::new(vec![
         Line::from("Up/Down or j/k  Move selection"),
